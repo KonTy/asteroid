@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "product": "beluga",
+  "allowed_roots": [
+    "home/ceres",
+    "root/.config/bolide-fitness",
+    "root/.config/bolide-powerd",
+    "root/.config/bolide-settings",
+    "root/.config/bolide-shell",
+    "root/.local/share/bolide-fitness",
+    "root/.local/share/bolide-powerd",
+    "root/.local/share/bolide-settings",
+    "root/.local/share/bolide-shell",
+    "root/.ssh",
+    "etc/ssh",
+    "data/local",
+    "persist",
+    "var/lib/bluetooth",
+    "var/lib/bolide-fitness",
+    "var/lib/bolide-powerd",
+    "var/lib/nemo-pulseaudio-parameters"
+  ],
+  "excluded_roots": [
+    "home/ceres/.cache",
+    "home/ceres/.local/share/Trash",
+    "home/ceres/.thumbnails",
+    "etc/ssh/moduli",
+    "etc/ssh/sshd_config_readonly",
+    "etc/ssh/ssh_config.d",
+    "etc/ssh/sshd_config.d",
+    "data/local/cache",
+    "data/local/tmp",
+    "persist/cache",
+    "persist/journal",
+    "persist/log"
+  ]
+}

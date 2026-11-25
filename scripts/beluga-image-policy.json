@@ -1,0 +1,388 @@
+{
+  "format": 1,
+  "machine": "beluga",
+  "rootfs_basename": "asteroid-image-beluga.rootfs-current.ext4",
+  "boot_basename": "zImage-dtb-beluga.fastboot",
+  "initramfs_basename": "initramfs-android-image-beluga-current.cpio.gz",
+  "max_pair_skew_seconds": 86400,
+  "required_packages": [
+    "android-init",
+    "android-system",
+    "bolide-fitness",
+    "bolide-journald-persistent",
+    "bolide-power-config",
+    "bolide-powerd",
+    "bolide-shell",
+    "bolide-user-lifecycle",
+    "util-linux-flock",
+    "mce",
+    "sensorfw",
+    "sensorfw-hybris-binder-plugins"
+  ],
+  "forbidden_packages": [
+    "asteroid-health",
+    "asteroid-launcher",
+    "asteroid-sensorlogd",
+    "asteroid-settings",
+    "ofono"
+  ],
+  "kernel_symbols": {
+    "intermediate": {
+      "CONFIG_HZ_100": "y",
+      "CONFIG_HIGH_RES_TIMERS": "y",
+      "CONFIG_MMC_BLOCK_DEFERRED_RESUME": "y",
+      "CONFIG_MMC_CLKGATE": "y",
+      "CONFIG_NO_HZ_IDLE": "y",
+      "CONFIG_PM_AUTOSLEEP": "y",
+      "CONFIG_PM_WAKELOCKS": "y",
+      "CONFIG_PM_WAKELOCKS_GC": "y",
+      "CONFIG_QCOM_WATCHDOG_V2": "y",
+      "CONFIG_BOLIDE_BELUGA_USB_LPM_ON_DEV_SUSPEND": "y",
+      "CONFIG_BOLIDE_BELUGA_WCNSS_PIL_CONTROL": "y"
+    },
+    "qualification": {
+      "CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE": "n",
+      "CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL": "y",
+      "CONFIG_CPU_FREQ_GOV_SCHEDUTIL": "y"
+    }
+  },
+  "system_masks": {
+    "intermediate": [
+      "getty@tty1.service",
+      "ofono.service",
+      "serial-getty@ttyHSL0.service",
+      "serial-getty@ttyMSM0.service",
+      "serial-getty@ttyS0.service",
+      "systemd-tmpfiles-clean.timer"
+    ],
+    "qualification": []
+  },
+  "user_masks": {
+    "intermediate": [
+      "asteroid-btsyncd.service"
+    ],
+    "qualification": []
+  },
+  "system_enablement": [
+    "android-init.service",
+    "bolide-power-optimize.service",
+    "bolide-powerd.service",
+    "bolide-user-lifecycle-init.service",
+    "bolide-user-warm.service",
+    "bolide-user-policy.path",
+    "mce.service"
+  ],
+  "user_enablement": [
+    "bolide-shell.service"
+  ],
+  "disabled_enablement": [
+    {"scope": "system", "target": "basic.target", "unit": "wlan-module-load.service"},
+    {"scope": "system", "target": "multi-user.target", "unit": "connman.service"},
+    {"scope": "system", "target": "multi-user.target", "unit": "wpa_supplicant.service"},
+    {"scope": "system", "target": "multi-user.target", "unit": "bluebinder.service"},
+    {"scope": "system", "target": "multi-user.target", "unit": "sensorfwd.service"},
+    {"scope": "system", "target": "bluetooth.target", "unit": "bluetooth.service"},
+    {"scope": "user", "target": "default.target", "unit": "pulseaudio.service"},
+    {"scope": "user", "target": "sockets.target", "unit": "pulseaudio.socket"},
+    {"scope": "user", "target": "default.target", "unit": "ngfd.service"},
+    {"scope": "user", "target": "default.target", "unit": "mpris-proxy.service"},
+    {"scope": "user", "target": "default.target", "unit": "obex.service"},
+    {"scope": "user", "target": "default.target", "unit": "obexd.service"}
+  ],
+  "required_rootfs_paths": [
+    "/etc/bolide/subsystems.conf",
+    "/etc/bolide/suspend-policy.conf",
+    "/usr/lib/systemd/system/bolide-hardware@.service",
+    "/usr/lib/systemd/system/bolide-powerd.service.d/10-no-boot-radio.conf",
+    "/usr/lib/systemd/system/bolide-subsystem@.service",
+    "/usr/lib/systemd/system/bolide-user-lifecycle-init.service",
+    "/usr/lib/systemd/system/bolide-user-policy.path",
+    "/usr/lib/systemd/system/bolide-user-policy.service",
+    "/usr/lib/systemd/system/bolide-user-restore.service",
+    "/usr/lib/systemd/system/bolide-user-warm.service",
+    "/usr/lib/systemd/system/wlan-module-load.service.d/10-bolide-bundle.conf",
+    "/usr/lib/systemd/system/connman.service.d/10-bolide-bundle.conf",
+    "/usr/lib/systemd/system/wpa_supplicant.service.d/10-bolide-bundle.conf",
+    "/usr/lib/systemd/system/bluebinder.service.d/10-bolide-bundle.conf",
+    "/usr/lib/systemd/system/bluetooth.service.d/10-bolide-bundle.conf",
+    "/usr/lib/systemd/system/sensorfwd.service.d/10-bolide-bundle.conf",
+    "/usr/lib/systemd/user-preset/10-bolide-user.preset",
+    "/usr/lib/systemd/user/pulseaudio.service.d/10-bolide-hardware.conf",
+    "/usr/lib/systemd/user/pulseaudio.socket.d/10-bolide-stop-when-unneeded.conf",
+    "/usr/lib/systemd/user/ngfd.service.d/10-bolide-hardware.conf",
+    "/usr/lib/systemd/user/mpris-proxy.service.d/10-bolide-hardware.conf",
+    "/usr/share/dbus-1/interfaces/org.bolideos.powerd.xml",
+    "/usr/share/dbus-1/system-services/org.nemomobile.compositor.service",
+    "/usr/libexec/bolide-subsystemctl",
+    "/usr/libexec/bolide-user-lifecyclectl",
+    "/usr/bin/flock",
+    "/var/lib/bolide/user-lifecycle"
+  ],
+  "forbidden_rootfs_paths": [
+    "/etc/systemd/journald.conf.d/00-power.conf",
+    "/usr/lib/systemd/system/disable-vendor-hals.service",
+    "/usr/libexec/bolide-disable-vendor-hals",
+    "/usr/libexec/hal-droid/system/etc/init/android.hardware.bluetooth@1.0-service.rc",
+    "/usr/libexec/hal-droid/system/etc/init/android.hardware.gnss@1.0-service.rc"
+  ],
+  "required_rootfs_file_lines": [
+    {
+      "path": "/usr/lib/systemd/system/bolide-powerd.service",
+      "line": "Wants=mce.service"
+    },
+    {
+      "path": "/usr/lib/systemd/system/bolide-powerd.service",
+      "line": "After=dbus.service mce.service bolide-user-lifecycle-init.service"
+    },
+    {
+      "path": "/usr/lib/systemd/system/bolide-powerd.service.d/10-no-boot-radio.conf",
+      "line": "Wants=mce.service"
+    },
+    {
+      "path": "/usr/lib/systemd/system/bolide-powerd.service.d/10-no-boot-radio.conf",
+      "line": "After=dbus.service mce.service bolide-user-lifecycle-init.service"
+    },
+    {
+      "path": "/usr/lib/systemd/system/bolide-user-lifecycle-init.service",
+      "line": "Wants=mce.service"
+    },
+    {
+      "path": "/usr/share/dbus-1/system-services/org.nemomobile.compositor.service",
+      "line": "SystemdService=bolide-user-restore.service"
+    },
+    {
+      "path": "/var/lib/mce/builtin-gconf.values",
+      "line": "/system/osso/dsm/display/wrist_sensor_enabled=false"
+    },
+    {
+      "path": "/usr/lib/systemd/system/suspend-helper.service",
+      "line": "Type=oneshot"
+    },
+    {
+      "path": "/usr/lib/systemd/user-preset/10-bolide-user.preset",
+      "line": "disable pulseaudio.service"
+    },
+    {
+      "path": "/usr/lib/systemd/user-preset/10-bolide-user.preset",
+      "line": "disable pulseaudio.socket"
+    },
+    {
+      "path": "/usr/lib/systemd/user-preset/10-bolide-user.preset",
+      "line": "disable ngfd.service"
+    },
+    {
+      "path": "/usr/lib/systemd/user-preset/10-bolide-user.preset",
+      "line": "disable mpris-proxy.service"
+    },
+    {
+      "path": "/usr/lib/systemd/user-preset/10-bolide-user.preset",
+      "line": "disable obex.service"
+    },
+    {
+      "path": "/usr/lib/systemd/user-preset/10-bolide-user.preset",
+      "line": "enable timed-qt5.service"
+    },
+    {
+      "path": "/usr/share/dbus-1/interfaces/org.bolideos.powerd.xml",
+      "line": "    <method name=\"GetWorkoutState\">"
+    },
+    {
+      "path": "/usr/share/dbus-1/interfaces/org.bolideos.powerd.xml",
+      "line": "    <method name=\"GetRecentWorkouts\">"
+    },
+    {
+      "path": "/usr/share/dbus-1/interfaces/org.bolideos.powerd.xml",
+      "line": "    <method name=\"GetWorkout\">"
+    },
+    {
+      "path": "/usr/share/dbus-1/interfaces/org.bolideos.powerd.xml",
+      "line": "    <method name=\"GetCurrentState\">"
+    },
+    {
+      "path": "/usr/share/dbus-1/interfaces/org.bolideos.powerd.xml",
+      "line": "    <method name=\"GetDisplayState\">"
+    },
+    {
+      "path": "/usr/share/dbus-1/interfaces/org.bolideos.powerd.xml",
+      "line": "    <method name=\"SetDisplayPolicy\">"
+    },
+    {
+      "path": "/usr/share/dbus-1/interfaces/org.bolideos.powerd.xml",
+      "line": "    <method name=\"RequestDisplayState\">"
+    },
+    {
+      "path": "/usr/share/dbus-1/interfaces/org.bolideos.powerd.xml",
+      "line": "    <method name=\"AcquireDisplayInputLease\">"
+    },
+    {
+      "path": "/usr/share/dbus-1/interfaces/org.bolideos.powerd.xml",
+      "line": "    <method name=\"RenewDisplayInputLease\">"
+    },
+    {
+      "path": "/usr/share/dbus-1/interfaces/org.bolideos.powerd.xml",
+      "line": "    <method name=\"ReleaseDisplayInputLease\">"
+    },
+    {
+      "path": "/usr/share/dbus-1/interfaces/org.bolideos.powerd.xml",
+      "line": "    <method name=\"RequestInteractionBoost\">"
+    },
+    {
+      "path": "/usr/share/dbus-1/interfaces/org.bolideos.powerd.xml",
+      "line": "    <signal name=\"DisplayStateChanged\">"
+    }
+  ],
+  "forbidden_rootfs_file_content": [
+    {
+      "path": "/usr/lib/systemd/system/bolide-powerd.service",
+      "contains": "Wants=bluetooth.service"
+    },
+    {
+      "path": "/usr/lib/systemd/system/bolide-powerd.service.d/10-no-boot-radio.conf",
+      "contains": "Wants=bluetooth.service"
+    },
+    {
+      "path": "/usr/lib/systemd/system/bolide-user-lifecycle-init.service",
+      "contains": "Before=mce.service"
+    },
+    {
+      "path": "/init.rc",
+      "contains": "easy_wakeup_enable"
+    },
+    {
+      "path": "/usr/lib/systemd/system/suspend-helper.service",
+      "contains": "Type=simple"
+    },
+    {
+      "path": "/usr/lib/systemd/system/suspend-helper.service",
+      "contains": "Restart="
+    },
+    {
+      "path": "/usr/libexec/bolide-suspend-helper",
+      "contains": "/sys/power/wake_unlock"
+    },
+    {
+      "path": "/usr/libexec/bolide-suspend-helper",
+      "contains": "qpnp,fg/power/wakeup"
+    },
+    {
+      "path": "/usr/libexec/bolide-suspend-helper",
+      "contains": "dbus-monitor"
+    }
+  ],
+  "android_init_disabled_services": [
+    "config_bluetooth",
+    "config_bt_addr",
+    "deamonserver",
+    "gnss_service_becurx",
+    "nfc_hal_service",
+    "rmt_storage",
+    "vendor.bluetooth-1-0",
+    "vendor.sensors-hal-1-0"
+  ],
+  "external_sources": {
+    "bolide-fitness": "bolide-fitness",
+    "bolide-powerd": "bolide-powerd",
+    "bolide-shell": "bolide-shell"
+  },
+  "week_profile": {
+    "id": "week",
+    "installed_path": "/usr/share/bolide-powerd/default-profiles.json",
+    "fields": {
+      "cpu.screen_boost": true,
+      "cpu.governor": "schedutil",
+      "cpu.max_cores": 1,
+      "processes.audio_enabled": false,
+      "processes.btsyncd": "stopped",
+      "processes.mce": "auto",
+      "processes.pulseaudio": "stopped",
+      "processes.sensorfwd": "auto",
+      "radios.ble.state": "off",
+      "radios.wifi.state": "off",
+      "sensors.accelerometer": "off",
+      "sensors.gyroscope": "off",
+      "sensors.gps": "off",
+      "sampling.heart_rate.mode": "ten_minute_burst",
+      "sampling.heart_rate.interval_minutes": 10,
+      "sampling.step_counter.mode": "profile",
+      "sampling.step_counter.interval_minutes": 5,
+      "features.dedicated_step_counter": true,
+      "system.always_on_display": false,
+      "system.tilt_to_wake": false
+    },
+    "ten_minute_hr": [
+      {"path": "sampling.heart_rate.mode", "value": "ten_minute_burst"}
+    ],
+    "dedicated_steps": [
+      {"path": "sensors.step_counter", "value": "hardware"},
+      {"path": "sensors.steps", "value": "hardware"},
+      {"path": "features.dedicated_step_counter", "value": true}
+    ]
+  },
+  "source_contracts": {
+    "required_text": [
+      {"path": "bolide-powerd/src/org.bolideos.powerd.xml", "text": "<method name=\"GetWorkoutState\">"},
+      {"path": "bolide-powerd/src/org.bolideos.powerd.xml", "text": "<method name=\"GetRecentWorkouts\">"},
+      {"path": "bolide-powerd/src/org.bolideos.powerd.xml", "text": "<method name=\"GetWorkout\">"},
+      {"path": "bolide-powerd/src/org.bolideos.powerd.xml", "text": "<method name=\"GetCurrentState\">"},
+      {"path": "bolide-powerd/src/userlifecyclecontroller.cpp", "text": "alarm.generation"},
+      {"path": "bolide-powerd/src/userlifecyclecontroller.cpp", "text": "timed-loss.expected"},
+      {"path": "bolide-powerd/src/userlifecyclecontroller.cpp", "text": "alarm_state_preserved_for_week"},
+      {"path": "bolide-powerd/src/userlifecyclecontroller.cpp", "text": "durable_alarm_generation"},
+      {"path": "bolide-fitness/src/core/workoutbackend.cpp", "text": "GetRecentWorkouts"},
+      {"path": "bolide-fitness/src/core/workoutbackend.cpp", "text": "GetWorkoutState"},
+      {"path": "bolide-fitness/src/core/workoutbackend.cpp", "text": "GetWorkout"},
+      {"path": "bolide-shell/src/qml/settings/DisplayPage.qml", "text": "GetActiveProfile"},
+      {"path": "bolide-shell/src/qml/settings/DisplayPage.qml", "text": "Always-on display (profile managed)"},
+      {"path": "bolide-shell/src/qml/settings/DisplayPage.qml", "text": "Tilt-to-wake (profile managed)"},
+      {"path": "bolide-shell/src/qml/settings/DisplayPage.qml", "text": "powerdDisplay.setTapEnabled"},
+      {"path": "bolide-shell/src/qml/QuickPanel.qml", "text": "powerdDisplay.requestDisplayOff"},
+      {"path": "bolide-shell/src/main.cpp", "text": "new PowerdDisplayAdapter"},
+      {"path": "bolide-shell/src/main.cpp", "text": "\"powerdDisplay\", powerdDisplay"},
+      {"path": "bolide-shell/tests/tst_powerddisplayadapter.cpp", "text": "finalizedDisplayDbusContractBinds"},
+      {"path": "bolide-shell/src/qml/MainScreen.qml", "text": "UpdateProfile"},
+      {"path": "meta-bolide/recipes-bolide/bolide-user-lifecycle/bolide-user-lifecycle/bolide-user-lifecycle-init.service", "text": "Wants=mce.service"}
+    ],
+    "forbidden_text": [
+      {"path": "bolide-shell/src/qml/settings/DisplayPage.qml", "text": "TiltToWake {"},
+      {"path": "asteroid/src/meta-smartwatch/meta-beluga/recipes-kernel/linux/files/0024-cyttsp5-serialize-easy-wake-policy.patch", "text": "cd->easy_wakeup_enable = true;"}
+    ]
+  },
+  "shell_mce_forbidden_patterns": [
+    "com\\.nokia\\.mce",
+    "org\\.nokia\\.mce",
+    "mceiface",
+    "MceBattery(Level|State)",
+    "MceChargerType",
+    "MceCableState",
+    "mce_dbus"
+  ],
+  "cyttsp_0024_patch": {
+    "path": "asteroid/src/meta-smartwatch/meta-beluga/recipes-kernel/linux/files/0024-cyttsp5-serialize-easy-wake-policy.patch",
+    "allowed_paths": [
+      "drivers/input/touchscreen/cyttsp5/cyttsp5_core.c",
+      "drivers/input/touchscreen/cyttsp5/cyttsp5_platform.c"
+    ],
+    "required_text": [
+      "easy_wakeup_enable",
+      "enable_irq_wake",
+      "sleep_state",
+      "regulator_enable",
+      "regulator_disable",
+      "rollback"
+    ],
+    "forbidden_text": [
+      "easy_wakeup_gesture",
+      "wcnss",
+      "78d9000",
+      "dev/wcnss",
+      "drivers/usb",
+      "dwc3",
+      "adbd",
+      "adb ",
+      "bootloader",
+      "force_shutdown",
+      "qcom,",
+      "regulator_put"
+    ]
+  }
+}
