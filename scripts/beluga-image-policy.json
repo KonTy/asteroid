@@ -53,9 +53,12 @@
       "serial-getty@ttyHSL0.service",
       "serial-getty@ttyMSM0.service",
       "serial-getty@ttyS0.service",
+      "mce.service",
       "systemd-tmpfiles-clean.timer"
     ],
-    "qualification": []
+    "qualification": [
+      "mce.service"
+    ]
   },
   "user_masks": {
     "intermediate": [
@@ -69,8 +72,7 @@
     "bolide-powerd.service",
     "bolide-user-lifecycle-init.service",
     "bolide-user-warm.service",
-    "bolide-user-policy.path",
-    "mce.service"
+    "bolide-user-policy.path"
   ],
   "user_enablement": [
     "bolide-shell.service"
@@ -92,6 +94,7 @@
   "required_rootfs_paths": [
     "/etc/bolide/subsystems.conf",
     "/etc/bolide/suspend-policy.conf",
+    "/etc/systemd/system/mce.service",
     "/usr/lib/systemd/system/bolide-hardware@.service",
     "/usr/lib/systemd/system/bolide-powerd.service.d/10-no-boot-radio.conf",
     "/usr/lib/systemd/system/bolide-subsystem@.service",
@@ -114,37 +117,34 @@
     "/usr/share/dbus-1/interfaces/org.bolideos.powerd.xml",
     "/usr/share/dbus-1/system-services/org.nemomobile.compositor.service",
     "/usr/libexec/bolide-subsystemctl",
+    "/usr/libexec/bolide-rollback-native-mce",
     "/usr/libexec/bolide-user-lifecyclectl",
     "/usr/bin/flock",
-    "/var/lib/bolide/user-lifecycle"
+    "/var/lib/bolide/user-lifecycle",
+    "/home/ceres/.local/share/system/privileged/Notifications"
   ],
   "forbidden_rootfs_paths": [
     "/etc/systemd/journald.conf.d/00-power.conf",
     "/usr/lib/systemd/system/disable-vendor-hals.service",
     "/usr/libexec/bolide-disable-vendor-hals",
     "/usr/libexec/hal-droid/system/etc/init/android.hardware.bluetooth@1.0-service.rc",
-    "/usr/libexec/hal-droid/system/etc/init/android.hardware.gnss@1.0-service.rc"
+    "/usr/libexec/hal-droid/system/etc/init/android.hardware.gnss@1.0-service.rc",
+    "/home/ceres/.local/share/system/privileged/Notifications/notifications.db",
+    "/home/ceres/.local/share/system/privileged/Notifications/notifications.db-wal",
+    "/home/ceres/.local/share/system/privileged/Notifications/notifications.db-shm"
   ],
   "required_rootfs_file_lines": [
     {
       "path": "/usr/lib/systemd/system/bolide-powerd.service",
-      "line": "Wants=mce.service"
-    },
-    {
-      "path": "/usr/lib/systemd/system/bolide-powerd.service",
-      "line": "After=dbus.service mce.service bolide-user-lifecycle-init.service"
+      "line": "After=dbus.service"
     },
     {
       "path": "/usr/lib/systemd/system/bolide-powerd.service.d/10-no-boot-radio.conf",
-      "line": "Wants=mce.service"
+      "line": "Environment=BOLIDE_NATIVE_DISPLAY=1"
     },
     {
       "path": "/usr/lib/systemd/system/bolide-powerd.service.d/10-no-boot-radio.conf",
-      "line": "After=dbus.service mce.service bolide-user-lifecycle-init.service"
-    },
-    {
-      "path": "/usr/lib/systemd/system/bolide-user-lifecycle-init.service",
-      "line": "Wants=mce.service"
+      "line": "After=dbus.service"
     },
     {
       "path": "/usr/share/dbus-1/system-services/org.nemomobile.compositor.service",
@@ -233,6 +233,10 @@
   ],
   "forbidden_rootfs_file_content": [
     {
+      "path": "/var/lib/opkg/info/lipstick.list",
+      "contains": "/home/ceres/.local/share/system/privileged/Notifications/notifications.db"
+    },
+    {
       "path": "/usr/lib/systemd/system/bolide-powerd.service",
       "contains": "Wants=bluetooth.service"
     },
@@ -304,7 +308,7 @@
       "sampling.heart_rate.mode": "ten_minute_burst",
       "sampling.heart_rate.interval_minutes": 10,
       "sampling.step_counter.mode": "profile",
-      "sampling.step_counter.interval_minutes": 5,
+      "sampling.step_counter.interval_minutes": 10,
       "features.dedicated_step_counter": true,
       "system.always_on_display": false,
       "system.tilt_to_wake": false
@@ -340,10 +344,12 @@
       {"path": "bolide-shell/src/main.cpp", "text": "\"powerdDisplay\", powerdDisplay"},
       {"path": "bolide-shell/tests/tst_powerddisplayadapter.cpp", "text": "finalizedDisplayDbusContractBinds"},
       {"path": "bolide-shell/src/qml/MainScreen.qml", "text": "UpdateProfile"},
-      {"path": "meta-bolide/recipes-bolide/bolide-user-lifecycle/bolide-user-lifecycle/bolide-user-lifecycle-init.service", "text": "Wants=mce.service"}
+      {"path": "meta-bolide/recipes-bolide/bolide-user-lifecycle/bolide-user-lifecycle/bolide-user-lifecycle-init.service", "text": "After=local-fs.target dbus.service systemd-logind.service systemd-user-sessions.service bolide-powerd.service"},
+      {"path": "meta-bolide/recipes-bolide/bolide-user-lifecycle/bolide-user-lifecycle/bolide-user-lifecycle-init.service", "text": "Wants=bolide-powerd.service"}
     ],
     "forbidden_text": [
       {"path": "bolide-shell/src/qml/settings/DisplayPage.qml", "text": "TiltToWake {"},
+      {"path": "meta-bolide/recipes-bolide/bolide-user-lifecycle/bolide-user-lifecycle/bolide-user-lifecycle-init.service", "text": "mce.service"},
       {"path": "asteroid/src/meta-smartwatch/meta-beluga/recipes-kernel/linux/files/0024-cyttsp5-serialize-easy-wake-policy.patch", "text": "cd->easy_wakeup_enable = true;"}
     ]
   },

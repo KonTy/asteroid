@@ -8,6 +8,8 @@ local_conf="$asteroid_dir/build/conf/local.conf"
 layers_conf="$asteroid_dir/build/conf/bblayers.conf"
 build_wrapper="$asteroid_dir/build-beluga.sh"
 revisions="$source_dir/source-revisions.tsv"
+retained_frame_guard="$source_dir/meta-smartwatch/meta-beluga/recipes-kernel/linux/tests/test-retained-frame-safety.sh"
+canonical_kernel_tree="$asteroid_dir/build/tmp/work/beluga-oe-linux-gnueabi/linux-beluga/4.9+pie/git"
 source_frozen=0
 evidence_file=""
 
@@ -73,9 +75,16 @@ while (($#)); do
     esac
 done
 
-for path in "$local_conf" "$layers_conf" "$build_wrapper" "$revisions"; do
+for path in \
+    "$local_conf" \
+    "$layers_conf" \
+    "$build_wrapper" \
+    "$revisions" \
+    "$retained_frame_guard"; do
     [[ -f "$path" ]] || fatal "required build entrypoint is missing: $path"
 done
+[[ -x "$script_dir/publish-beluga-current-artifacts.sh" ]] ||
+    fatal "current-artifact publisher is missing or not executable"
 
 expect_assignment "$local_conf" MACHINE beluga
 expect_assignment "$local_conf" DISTRO asteroid
@@ -104,6 +113,16 @@ wrapper_calls="$(grep -Eo 'bitbake[[:space:]]+[A-Za-z0-9_.+-]+' "$build_wrapper"
 [[ "$wrapper_calls" == "bitbake asteroid-image" ]] ||
     fatal "build wrapper targets unexpected BitBake command(s): $wrapper_calls"
 expect_file_text "$build_wrapper" '-v "$source_dir:$source_dir"'
+expect_file_text "$build_wrapper" \
+    '"$asteroid_dir/scripts/publish-beluga-current-artifacts.sh"'
+
+if [[ -n "${KERNEL_TREE:-}" ]]; then
+    "$retained_frame_guard" "$KERNEL_TREE"
+elif [[ -d "$canonical_kernel_tree" ]]; then
+    "$retained_frame_guard" "$canonical_kernel_tree"
+else
+    "$retained_frame_guard"
+fi
 
 if ((source_frozen)); then
     if [[ -n "$evidence_file" ]]; then

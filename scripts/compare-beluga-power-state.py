@@ -25,12 +25,18 @@ SUSPEND_FAILURE_DELTA_THRESHOLD = 1
 APSS_XO_OFF_TARGET_PERCENT = 97.0
 STEPS_ONLY_TARGET = Decimal("0.1")
 STEPS_ONLY_MIN_SECONDS = 48 * 3600
+SHORT_ENGINEERING_MIN_SECONDS = 3 * 3600
+SHORT_ENGINEERING_MAX_SECONDS = 4 * 3600
 STEPS_BOUNDARY_GAP_SECONDS = 5 * 60
-STEP_SENSOR_UNITS = ("bolide-powerd.service", "sensorfwd.service")
+STEP_RUNTIME_UNITS = (
+    "bolide-powerd.service", "sensorfwd.service",
+    "user@1000.service", "user:bolide-shell.service",
+)
 STEP_RUNTIME_PAYLOADS = {
     "/usr/bin/bolide-powerd", "/usr/bin/bolide-shell",
     "/usr/lib/libbolide-fitness.so.1.0.0", "/usr/libexec/bolide-subsystemctl",
     "/usr/sbin/mce", "/usr/sbin/sensorfwd", "/usr/lib/libhybrissensorfw-qt5.so.1.0.0",
+    "/usr/lib/sensord-qt5/libstepcountersensor-qt5.so",
 }
 STEP_OPTIONAL_SYSTEM_UNITS = {
     *(f"bolide-subsystem@{name}.service" for name in ("wifi", "bluetooth", "modem", "audio", "gnss")),
@@ -398,6 +404,15 @@ def usb_boundary(capture, powerd):
         "otg_state": value(
             "/sys/devices/platform/soc/78d9000.usb/msm_otg/otg_state"
         ),
+        "runtime_status": value(
+            "/sys/devices/platform/soc/78d9000.usb/power/runtime_status"
+        ),
+        "runtime_active_time": value(
+            "/sys/devices/platform/soc/78d9000.usb/power/runtime_active_time"
+        ),
+        "runtime_suspended_time": value(
+            "/sys/devices/platform/soc/78d9000.usb/power/runtime_suspended_time"
+        ),
     }
 
 
@@ -434,7 +449,8 @@ def measurement_scope(before, after, battery, powerd):
     }
 
 
-def suspend_failure_interval(end_capture, start, end, battery, apss_off):
+def suspend_failure_interval(
+        end_capture, start, end, battery, apss_off, start_usb, end_usb):
     start_suspend = start.get("suspend", {})
     end_suspend = end.get("suspend", {})
     start_fail = start_suspend.get("fail")
@@ -446,6 +462,11 @@ def suspend_failure_interval(end_capture, start, end, battery, apss_off):
         and end_suspend[key] > start_suspend[key]
     }
     pinned = suspend_pinned(end_capture)
+    detached_proved = (
+        battery.get("status") in {"estimate_only", "not_estimable"} and
+        type(battery.get("sampled_seconds")) is int and
+        battery["sampled_seconds"] > 0
+    )
     result = {
         "comparable": (
             type(start_fail) is int and type(end_fail) is int and end_fail >= start_fail
@@ -485,11 +506,27 @@ def suspend_failure_interval(end_capture, start, end, battery, apss_off):
                 pinned[key] is not None for key in SUSPEND_PINNED_KEYS
             )
             if result["pinned_complete"]:
-                result["status"] = "attributed_interval"
                 result["pinned"] = {
                     "source": pinned["source"],
                     **{key: pinned[key] for key in SUSPEND_PINNED_KEYS},
                 }
+                connected_host = (
+                    not detached_proved and
+                    pinned["last_failed_dev"] == "78d9000.usb" and
+                    pinned["last_failed_errno"] == -16 and
+                    pinned["last_failed_step"] == "freeze" and
+                    all(usb.get("android_usb_state") == "CONFIGURED" and
+                        usb.get("charger_connected") is True
+                        for usb in (start_usb, end_usb))
+                )
+                if connected_host:
+                    result["status"] = "connected_usb_ebusy_freeze"
+                    result["reason"] = (
+                        "both boundaries were active configured USB; the "
+                        "pinned -EBUSY freeze is not evidence for a detached LPM fault"
+                    )
+                else:
+                    result["status"] = "attributed_interval"
             else:
                 result["status"] = "attribution_missing"
                 result["reason"] = (
@@ -497,11 +534,6 @@ def suspend_failure_interval(end_capture, start, end, battery, apss_off):
                     "last_failed_dev/errno/step tuple"
                 )
 
-    detached_proved = (
-        battery.get("status") in {"estimate_only", "not_estimable"} and
-        type(battery.get("sampled_seconds")) is int and
-        battery["sampled_seconds"] > 0
-    )
     candidate_eligible = (
         result["status"] == "attributed_interval" and
         result["failure_delta"] >= SUSPEND_FAILURE_DELTA_THRESHOLD and
@@ -544,6 +576,9 @@ def suspend_failure_interval(end_capture, start, end, battery, apss_off):
 def summarize_powerd(capture):
     display = capture.dbus("GetDisplayState") or {}
     battery = object_field(display, "battery")
+    current = capture.dbus("GetCurrentState") or {}
+    lifecycle = object_field(current, "user_lifecycle")
+    observer = object_field(object_field(current, "battery"), "charger_observer")
     diagnostics = capture.dbus("GetSensorDiagnostics") or {}
     health = object_field(diagnostics, "health")
     subsystems = object_field(object_field(diagnostics, "subsystems"), "states")
@@ -558,10 +593,20 @@ def summarize_powerd(capture):
                     if k in display},
         "battery": {k: battery[k] for k in ("level", "charging", "charger_connected")
                     if k in battery},
+        "battery_health": capture.dbus("GetBatteryHealth"),
+        "charger_observer": observer,
+        "user_lifecycle": {k: lifecycle[k] for k in (
+            "mode", "desired", "applied", "reason", "demands",
+            "leases_clear", "lease_veto", "week_safe",
+            "startup_reconstruction_pending", "system_wake_pending",
+        ) if k in lifecycle},
         "health_policy": capture.dbus("GetHealthSettings"),
         "health_diagnostics": {k: health[k] for k in (
-            "last_step_counter", "step_source", "step_fault", "hr_sampling_mode",
+            "last_step_counter", "last_hardware_step_counter",
+            "step_counter_offset", "step_source", "step_fault", "hr_sampling_mode",
             "last_hr_source_ts_ms", "last_hr_quality", "hr_misses", "hr_duplicates_rejected",
+            "step_recovery_cadence_seconds", "step_recovery_coalesced",
+            "hr_cadence_seconds", "hr_wake_alarm_armed", "hr_wake_alarm_fault",
         ) if k in health},
         "subsystems": hardware,
     }
@@ -597,7 +642,7 @@ def step_runtime_payloads(capture):
         if path in payloads:
             return None
         payloads[path] = sha
-    return payloads if payloads.keys() == STEP_RUNTIME_PAYLOADS else None
+    return payloads if STEP_RUNTIME_PAYLOADS <= payloads.keys() else None
 
 
 def optional_step_consumer_issues(capture):
@@ -626,7 +671,7 @@ def has_only_sensor_requirements(owners):
             and any(owners.values()))
 
 
-def steps_boundary(capture, powerd):
+def steps_boundary(capture, powerd, ten_minute_hr=False):
     problems = []
     policy = powerd["health_policy"] or {}
     profile = capture.dbus("GetProfile") or {}
@@ -648,29 +693,71 @@ def steps_boundary(capture, powerd):
             or processes.get("audio_enabled") is not False
             or processes.get("pulseaudio") != "stopped"):
         problems.append("Week radio, display and audio policy is not verified")
-    if (policy.get("enabled") is not True
-            or object_field(policy, "steps").get("enabled") is not True
-            or any(object_field(policy, metric).get("enabled") is not False
-                   for metric in ("heart_rate", "hrv", "spo2"))):
-        problems.append("steps-only health settings are not verified")
-
+    hr = object_field(policy, "heart_rate")
+    expected_health = (
+        policy.get("enabled") is True
+        and object_field(policy, "steps").get("enabled") is True
+        and all(object_field(policy, metric).get("enabled") is False
+                for metric in ("hrv", "spo2"))
+    )
+    if ten_minute_hr:
+        expected_health = (
+            expected_health and hr.get("enabled") is True
+            and hr.get("sampling_mode") == "ten_minute_burst"
+            and hr.get("cadence_seconds") == 600
+        )
+    else:
+        expected_health = expected_health and hr.get("enabled") is False
+    if not expected_health:
+        problems.append(
+            "steps+10-minute-HR health settings are not verified"
+            if ten_minute_hr else
+            "steps-only health settings are not verified"
+        )
     diag = capture.dbus("GetSensorDiagnostics") or {}
     health = object_field(diag, "health")
+    if (ten_minute_hr and
+            (health.get("hr_cadence_seconds") != 600
+             or health.get("hr_wake_alarm_armed") is not True
+             or health.get("hr_wake_alarm_fault") != "")):
+        problems.append(
+            "10-minute HR is not armed with a healthy suspend-aware wake alarm"
+        )
     leases = diag.get("leases")
     applied = object_field(diag, "applied")
     step = object_field(applied, "step_count")
+    step_leases = [
+        lease for lease in leases
+        if isinstance(lease, dict) and lease.get("sensor") == "step_count"
+    ] if isinstance(leases, list) else []
+    allowed_sensors = {"step_count"}
+    if ten_minute_hr:
+        allowed_sensors.add("heart_rate")
     if (diag.get("backend") != "sensorfw" or diag.get("backend_ready") is not True
-            or not isinstance(leases, list) or len(leases) != 1
-            or not isinstance(leases[0], dict) or leases[0].get("sensor") != "step_count"
-            or leases[0].get("purpose") != "daily-hardware-step-counter"
-            or leases[0].get("caller") != "bolide-powerd-health"
+            or not isinstance(leases, list) or len(step_leases) != 1
+            or not all(isinstance(lease, dict)
+                       and lease.get("sensor") in allowed_sensors for lease in leases)
+            or step_leases[0].get("purpose") != "daily-hardware-step-counter"
+            or step_leases[0].get("caller") != "bolide-powerd-health"
             or not health.get("step_lease_id")
-            or leases[0].get("lease_id") != health["step_lease_id"]
-            or set(applied) != {"step_count"}
+            or step_leases[0].get("lease_id") != health["step_lease_id"]
+            or "step_count" not in applied
+            or not set(applied) <= allowed_sensors
             or step.get("state_verified") is not True
             or type(step.get("applied_interval_ms")) is not int
-            or step["applied_interval_ms"] <= 0 or diag.get("pending_sensor_states") != []):
-        problems.append("dedicated step lease is not the only verified lease")
+            or step["applied_interval_ms"] != 600000
+            or diag.get("pending_sensor_states") != []):
+        problems.append(
+            "dedicated step lease and optional 10-minute HR lease are not verified"
+            if ten_minute_hr else
+            "dedicated step lease is not the only verified lease"
+        )
+    if health.get("step_recovery_cadence_seconds") != 600:
+        problems.append("step recovery cadence is not the required 600 seconds")
+    if ten_minute_hr and health.get("step_recovery_coalesced") is not True:
+        problems.append(
+            "ten-minute step recovery is not coalesced with the HR wake"
+        )
     subsystems = object_field(diag, "subsystems")
     states = object_field(subsystems, "states")
     optional_names = ("wifi", "bluetooth", "modem", "audio", "gnss")
@@ -698,7 +785,13 @@ def steps_boundary(capture, powerd):
     problems.extend(optional_step_consumer_issues(capture))
     if (health.get("running") is not True or health.get("workout_active") is not False
             or health.get("hr_burst_active") is not False):
-        problems.append("background health is not idle with HR off")
+        problems.append(
+            "background health boundary captured during an HR burst"
+            if ten_minute_hr else
+            "background health is not idle with HR off"
+        )
+    if health.get("step_state_dirty") is not False:
+        problems.append("powerd step counter is not durably committed")
 
     count = health.get("last_step_counter")
     observed_ms = health.get("last_step_source_ts_ms")
@@ -713,18 +806,32 @@ def steps_boundary(capture, powerd):
     if raw is None or not 0 < raw[0] < 2**64 or not 0 <= raw[1] < 2**32:
         problems.append("no timestamped raw SensorFW step record")
         raw = None
-    elif count is not None and raw[1] != count:
-        problems.append("powerd step counter does not match SensorFW")
+    hardware = health.get("last_hardware_step_counter")
+    offset = health.get("step_counter_offset")
+    if "last_hardware_step_counter" in health or "step_counter_offset" in health:
+        if (type(hardware) is not int or hardware < 0
+                or type(offset) is not int or offset < 0
+                or count is None or count != hardware + offset):
+            problems.append(
+                "powerd cumulative step state does not match hardware plus offset")
+            count, hardware, offset = None, None, None
+    elif count is not None:
+        hardware, offset = count, 0
+    if raw is not None and hardware is not None and raw[1] != hardware:
+        problems.append(
+            "powerd step counter does not match SensorFW hardware observation")
 
     invocation_entries = re.findall(
         r"^(\S+) ((?!0{32})[a-f0-9]{32})$", capture.powerd.get("sensor-service-invocations", ""),
         flags=re.MULTILINE,
     )
     invocations = dict(invocation_entries)
-    if len(invocation_entries) != len(STEP_SENSOR_UNITS) or invocations.keys() != set(STEP_SENSOR_UNITS):
+    if len(invocation_entries) != len(STEP_RUNTIME_UNITS) or invocations.keys() != set(STEP_RUNTIME_UNITS):
         invocations = None
     return problems, {
-        "counter": count, "step_ms": observed_ms, "raw": raw, "health": health,
+        "counter": count, "hardware_counter": hardware,
+        "step_counter_offset": offset, "step_ms": observed_ms,
+        "raw": raw, "health": health,
         "invocations": invocations, "optional_subsystems": {
             name: {key: state.get(key) for key in ("state", "hardware_state", "hardware_reason")}
             for name, state in optional.items()
@@ -737,9 +844,9 @@ def start_step_timestamp_valid(capture, observed_ms):
         STEPS_BOUNDARY_GAP_SECONDS * 1000)
 
 
-def steps_only_preflight(capture):
+def steps_only_preflight(capture, ten_minute_hr=False):
     powerd = summarize_powerd(capture)
-    problems, boundary = steps_boundary(capture, powerd)
+    problems, boundary = steps_boundary(capture, powerd, ten_minute_hr)
     battery = powerd["battery"]
     level = battery.get("level")
     if battery.get("charger_connected") is not True or type(level) is not int or not 0 < level < 100:
@@ -761,12 +868,16 @@ def steps_only_preflight(capture):
         "issues": problems,
         "battery_percent": level,
         "hardware_step_counter": boundary["counter"],
+        "raw_hardware_step_counter": boundary["hardware_counter"],
+        "step_counter_offset": boundary["step_counter_offset"],
         "optional_subsystems": boundary["optional_subsystems"],
         "electrical_collapse_verified": False,
     }
 
 
-def steps_only_candidate(before, after, report):
+def steps_only_candidate(
+        before, after, report, ten_minute_hr=False,
+        engineering_4h=False):
     problems = []
     battery = report["battery"]
     start_payloads = step_runtime_payloads(before)
@@ -777,7 +888,8 @@ def steps_only_candidate(before, after, report):
         problems.append("installed power, sensor, or UI software changed between boundaries")
     boundaries = []
     for label, capture in (("start", before), ("end", after)):
-        issues, boundary = steps_boundary(capture, report["powerd"][label])
+        issues, boundary = steps_boundary(
+            capture, report["powerd"][label], ten_minute_hr)
         problems.extend(f"{label}: {issue}" for issue in issues)
         boundaries.append(boundary)
     start, end = boundaries
@@ -791,10 +903,24 @@ def steps_only_candidate(before, after, report):
         problems.append("optional subsystem observations changed between boundaries")
     if start["invocations"] is None or start["invocations"] != end["invocations"]:
         problems.append("powerd and SensorFW invocation IDs are missing or changed")
+    if start["step_counter_offset"] != end["step_counter_offset"]:
+        problems.append("step counter reboot offset changed inside the window")
     for metric in ("hr_misses", "last_hr_source_ts_ms"):
         initial, final = [boundary["health"].get(metric) for boundary in boundaries]
-        if type(initial) is not int or type(final) is not int or initial != final:
+        if ten_minute_hr:
+            if type(initial) is not int or type(final) is not int or final < initial:
+                problems.append(f"10-minute HR accounting regressed at the boundaries: {metric}")
+        elif type(initial) is not int or type(final) is not int or initial != final:
             problems.append(f"HR activity is not ruled out at the boundaries: {metric}")
+    hr_valid_sample_observed = False
+    if ten_minute_hr:
+        initial = start["health"].get("last_hr_source_ts_ms")
+        final = end["health"].get("last_hr_source_ts_ms")
+        hr_valid_sample_observed = (
+            type(initial) is int and type(final) is int and final > initial
+        )
+        if not hr_valid_sample_observed:
+            problems.append("no accepted fresh 10-minute HR sample in the window")
     delta_steps = (end["counter"] - start["counter"]
                    if start["counter"] is not None and end["counter"] is not None else None)
     if delta_steps is None or delta_steps <= 0:
@@ -804,7 +930,10 @@ def steps_only_candidate(before, after, report):
         problems.append("raw SensorFW step timestamp or count did not advance")
 
     seconds = battery.get("sampled_seconds", 0)
-    if seconds < STEPS_ONLY_MIN_SECONDS:
+    if engineering_4h:
+        if not SHORT_ENGINEERING_MIN_SECONDS <= seconds <= SHORT_ENGINEERING_MAX_SECONDS:
+            problems.append("4-hour engineering gate requires a 3-4 hour unplugged interval")
+    elif seconds < STEPS_ONLY_MIN_SECONDS:
         problems.append("need at least 48 hours between recorded unplugged gauge samples")
     if battery.get("status") != "estimate_only" or battery.get("first_unplugged_percent") == 100:
         problems.append("need positive battery depletion starting below 100%")
@@ -826,6 +955,10 @@ def steps_only_candidate(before, after, report):
         "target_percentage_points_per_hour": float(STEPS_ONLY_TARGET),
         "hardware_counter_delta": delta_steps,
         "installed_runtime_matches": start_payloads is not None and start_payloads == end_payloads,
+        "hr_sampling_mode": "ten_minute_burst" if ten_minute_hr else "disabled",
+        "fresh_hr_sample_observed": hr_valid_sample_observed,
+        "hr_valid_rate_qualified": False,
+        "engineering_4h": engineering_4h,
         "optional_subsystems": {"start": start["optional_subsystems"], "end": end["optional_subsystems"]},
         "electrical_collapse_verified": False,
         "evidence_scope": "two boundaries and recorded history, not continuous workload verification",
@@ -835,7 +968,18 @@ def steps_only_candidate(before, after, report):
         lower = Decimal(max(0, drop - 1)) * 3600 / seconds
         upper = Decimal(drop + 1) * 3600 / seconds
         result["gauge_resolution_only_pp_per_hour"] = [round(float(lower), 4), round(float(upper), 4)]
-        if upper <= STEPS_ONLY_TARGET:
+        if ten_minute_hr:
+            result["status"] = "incomplete_evidence"
+            result["battery_only_status"] = (
+                "within_target_for_this_window" if upper <= STEPS_ONLY_TARGET
+                else "above_target_for_this_window" if lower > STEPS_ONLY_TARGET
+                else "unresolved_at_gauge_resolution"
+            )
+            result["issues"].append(
+                "90-95% 10-minute HR validity requires complete sample history")
+            if engineering_4h:
+                result["status"] = "engineering_estimate_only"
+        elif upper <= STEPS_ONLY_TARGET:
             result["status"] = "within_target_for_this_window"
         elif lower > STEPS_ONLY_TARGET:
             result["status"] = "above_target_for_this_window"
@@ -881,7 +1025,9 @@ def compare(before, after):
         "battery": battery,
         "powerd": powerd,
         "suspend_attribution": suspend_failure_interval(
-            after, start, end, battery, apss_off
+            after, start, end, battery, apss_off,
+            scope["capture_boundaries"]["start"],
+            scope["capture_boundaries"]["end"],
         ),
         "top_deltas": {
             "prevent_suspend_ms": top_changes(groups, "wake_sources", "/prevent_suspend_time_ms"),
@@ -904,24 +1050,40 @@ def main():
                        help="assess a steps-only Week window against the 0.1 pp/h target")
     modes.add_argument("--steps-only-preflight", action="store_true",
                        help="check a single connected start capture before a steps-only run")
+    modes.add_argument("--steps-ten-minute-hr", action="store_true",
+                       help="assess a detached Week window with steps and 10-minute HR")
+    modes.add_argument("--steps-ten-minute-hr-preflight", action="store_true",
+                       help="check one start capture with steps and 10-minute HR enabled")
+    parser.add_argument(
+        "--engineering-4h", action="store_true",
+        help="label a 3-4 hour HR+steps interval as an extrapolated engineering estimate")
     parser.add_argument("start", type=Path)
     parser.add_argument("end", type=Path, nargs="?")
     args = parser.parse_args()
-    if args.steps_only_preflight == (args.end is not None):
+    preflight = args.steps_only_preflight or args.steps_ten_minute_hr_preflight
+    if args.engineering_4h and not args.steps_ten_minute_hr:
+        parser.error("--engineering-4h requires --steps-ten-minute-hr")
+    if preflight == (args.end is not None):
         parser.error("--steps-only-preflight requires one capture; comparison requires two")
     try:
         start = Capture(args.start)
-        if args.steps_only_preflight:
-            result = steps_only_preflight(start)
+        if preflight:
+            result = steps_only_preflight(
+                start, ten_minute_hr=args.steps_ten_minute_hr_preflight)
         else:
             end = Capture(args.end)
             result = compare(start, end)
             if args.steps_only:
-                result["steps_only_candidate"] = steps_only_candidate(start, end, result)
+                result["steps_only_candidate"] = steps_only_candidate(
+                    start, end, result)
+            elif args.steps_ten_minute_hr:
+                result["steps_ten_minute_hr_candidate"] = steps_only_candidate(
+                    start, end, result, ten_minute_hr=True,
+                    engineering_4h=args.engineering_4h)
     except (OSError, ValueError) as error:
         parser.exit(2, f"{parser.prog}: {error}\n")
     print(json.dumps(result, indent=2))
-    if args.steps_only_preflight and result["status"] != "ready_at_capture":
+    if preflight and result["status"] != "ready_at_capture":
         parser.exit(1)
 
 

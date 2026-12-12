@@ -332,6 +332,7 @@ compositor_interface=$(
         --dest=org.nemomobile.compositor / \
         org.freedesktop.DBus.Introspectable.Introspect 2>/dev/null |
         grep -q 'org.nemomobile.compositor' &&
+        grep -q 'org.bolideos.Compositor.Power1' &&
         printf 'true\n' || printf 'false\n'
 )
 emit_metric compositor_interface "$compositor_interface"
@@ -482,7 +483,7 @@ REMOTE
 assert_units() {
     local unit
     for unit in \
-        mce.service dsme.service android-init.service usb-moded.service \
+        dsme.service android-init.service usb-moded.service \
         android-tools-adbd.service bolide-powerd.service \
         suspend-helper.service bolide-user-lifecycle-init.service \
         bolide-user-warm.service; do
@@ -490,6 +491,9 @@ assert_units() {
         assert_unit "$unit" UnitFileState enabled
         assert_unit "$unit" ActiveState active
     done
+    assert_unit mce.service LoadState masked
+    assert_unit mce.service UnitFileState masked
+    assert_unit mce.service ActiveState inactive
     assert_unit bolide-user-policy.path LoadState loaded
     assert_unit bolide-user-policy.path UnitFileState enabled
     assert_unit bolide-user-policy.path ActiveState active
@@ -579,25 +583,37 @@ assert_powerd_state() {
         fatal "powerd D-Bus state is not the converged final-boot truth"
 }
 
-assert_mce() {
-    local owner display
-    owner="$(adb_read \
+assert_mce_compatibility() {
+    local mce_owner powerd_owner display mce_unique powerd_unique
+    mce_owner="$(adb_read \
         'dbus-send --system --print-reply --reply-timeout=3000 \
 --dest=org.freedesktop.DBus /org/freedesktop/DBus \
-org.freedesktop.DBus.NameHasOwner string:com.nokia.mce')" ||
-        fatal "MCE owner query failed"
+org.freedesktop.DBus.GetNameOwner string:com.nokia.mce')" ||
+        fatal "MCE compatibility owner query failed"
+    powerd_owner="$(adb_read \
+        'dbus-send --system --print-reply --reply-timeout=3000 \
+--dest=org.freedesktop.DBus /org/freedesktop/DBus \
+org.freedesktop.DBus.GetNameOwner string:org.bolideos.powerd')" ||
+        fatal "powerd owner query failed"
     display="$(adb_read \
         'dbus-send --system --print-reply --reply-timeout=3000 \
 --dest=com.nokia.mce /com/nokia/mce/request \
 com.nokia.mce.request.get_display_status')" ||
         fatal "MCE display query failed"
-    grep -q 'boolean true' <<<"$owner" ||
-        fatal "MCE has no verified system-bus owner"
+    mce_unique="$(
+        sed -n 's/.*string "\(:1\.[0-9][0-9]*\)".*/\1/p' <<<"$mce_owner"
+    )"
+    powerd_unique="$(
+        sed -n 's/.*string "\(:1\.[0-9][0-9]*\)".*/\1/p' <<<"$powerd_owner"
+    )"
+    [[ -n "$mce_unique" && "$mce_unique" == "$powerd_unique" ]] ||
+        fatal "MCE compatibility name is not owned by powerd"
     [[ -n "$display" ]] ||
         fatal "MCE display query returned no result"
-    grep -Fq 'string "display_off"' <<<"$display" ||
-        fatal "MCE display is not exactly off"
-    printf 'owner\n%s\ndisplay\n%s\n' "$owner" "$display" >"$mce_file"
+    grep -Fq 'string "off"' <<<"$display" ||
+        fatal "native MCE compatibility display is not exactly off"
+    printf 'owner\n%s\npowerd-owner\n%s\ndisplay\n%s\n' \
+        "$mce_owner" "$powerd_owner" "$display" >"$mce_file"
     chmod 0600 "$mce_file"
 }
 
@@ -650,15 +666,23 @@ assert_runtime_truth() {
     local after
     after="$(runtime_value "$runtime_file" metric powerd_after)" ||
         fatal "powerd After= dependencies are missing"
-    for dependency in dbus.service mce.service \
-        bolide-user-lifecycle-init.service; do
+    for dependency in dbus.service; do
         grep -qw "$dependency" <<<"$after" ||
             fatal "powerd lacks required After= dependency: $dependency"
     done
+    if grep -qw bolide-user-lifecycle-init.service <<<"$after"; then
+        fatal "powerd waits for lifecycle and can deadlock compositor startup"
+    fi
+    if grep -qw mce.service <<<"$after"; then
+        fatal "powerd After= still depends on MCE"
+    fi
     after="$(runtime_value "$runtime_file" metric policy_after)" ||
         fatal "policy service After= dependencies are missing"
+    if grep -qw mce.service <<<"$after"; then
+        fatal "powerd or policy After= still depends on MCE"
+    fi
     for dependency in dbus.service systemd-logind.service \
-        mce.service bolide-powerd.service; do
+        bolide-powerd.service; do
         grep -qw "$dependency" <<<"$after" ||
             fatal "policy service lacks required After= dependency: $dependency"
     done
@@ -674,7 +698,8 @@ assert_runtime_truth() {
         modem-state-not-offline:OFFLINING
     assert_state_pair touch inactive consumers-stopped-hardware-stopped
     assert_state_pair hardware-touch inactive stopped
-    assert_state_pair suspend active autosleep-mce-compositor-ready
+    assert_state_pair suspend active \
+        autosleep-native-powerd-compositor-ready
 }
 
 print_plan() {
@@ -685,7 +710,8 @@ READ-ONLY FINAL SERVICE AUDIT (expected boot $expected_boot_id):
   - read /run Bolide subsystem, suspend and lifecycle state files
   - read /proc/modules, MSM PIL state, touch attributes and ADSP loader control
   - read wake_lock/autosleep and CPU online/governor policy
-  - query only MCE display ownership/status and powerd GetCurrentState,
+  - query MCE compatibility/powerd owner equality, native display status,
+    and powerd GetCurrentState,
     including on-watch battery percentage and charging state
   - cross-check D-Bus state against state files and unit facts
 No write-capable service, display, radio, sysfs, lifecycle or database command
@@ -769,7 +795,7 @@ print_plan >"$audit_dir/00-read-plan.txt"
 chmod 0600 "$audit_dir/00-read-plan.txt"
 preflight_target
 capture_remote_state
-assert_mce
+assert_mce_compatibility
 assert_powerd_state
 assert_units
 assert_runtime_truth
@@ -780,7 +806,7 @@ PASS required units loaded/active and optional units not active
 PASS WCNSS/audio/modem terminal truth matches raw PIL state
 PASS touch inactive with exact cyttsp driver/gesture
 PASS suspend active and autosleep mem
-PASS MCE owner/display query succeeds with no mce_mux lock
+PASS MCE unit is masked while the compatibility name is powerd-owned and off
 PASS on-watch battery percentage is available and charging is false
 PASS lifecycle Week display/input off with warm user residency and path ordering
 PASS audio modules=0, wlan modules=0, loader=0-or-missing

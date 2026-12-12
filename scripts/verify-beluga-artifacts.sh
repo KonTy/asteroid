@@ -12,12 +12,18 @@ initramfs=""
 manifest=""
 testdata=""
 kernel_config=""
+ikconfig_tool=""
+embedded_config_only=""
 policy="$script_dir/beluga-image-policy.json"
 revisions="$source_dir/source-revisions.tsv"
 source_fence=""
 qualification=0
 source_root=""
 cyttsp_patch_only=0
+deploy_link_only=0
+deploy_dir_arg=""
+rootfs_explicit=0
+boot_explicit=0
 
 errors=0
 warnings=0
@@ -35,12 +41,24 @@ Options:
   --initramfs PATH       Deployed initramfs used to assemble --boot
   --manifest PATH        BitBake rootfs manifest
   --testdata PATH        BitBake rootfs testdata JSON
-  --kernel-config PATH   Effective packaged kernel config
+  --kernel-config PATH   Effective packaged kernel config; must be byte-identical
+                         to the IKCONFIG embedded in the image kernel
+  --extract-ikconfig PATH
+                         extract-ikconfig script (default: the single one under
+                         build/tmp/work-shared/*/kernel-source/scripts)
+  --check-embedded-config-only KERNEL
+                         Check only KERNEL's embedded config against --kernel-config
   --policy PATH          Verification policy JSON
   --revisions PATH       source-revisions.tsv
   --source-fence FILE   Deterministic source fence paired with the image
   --qualification        Require a paired source fence and Week/qualification gates
   --source-root DIR      Override the source root for isolated checks
+  --deploy-dir DIR       Deploy directory holding the stable rootfs link when the
+                         image was built with a non-default DEPLOY_DIR_IMAGE.
+                         Default --rootfs/--boot move with it; the stable link
+                         must still resolve to the same rootfs and IMAGE_NAME.
+  --check-deploy-link-only
+                         Check only the rootfs vs IMAGE_NAME link contract
   --check-cyttsp-patch-only
                          Check only the CYTTSP5 patch scope contract
   -h, --help             Show this help
@@ -529,14 +547,56 @@ check_source_fence() {
     fi
 }
 
+check_rootfs_image_name() {
+    local rootfs_image_name latest_rootfs_link
+    rootfs_image_name="$(basename "$rootfs" .ext4)"
+    if [[ "$rootfs_image_name" != "$image_name" ]]; then
+        latest_rootfs_link="$deploy_dir/asteroid-image-beluga.rootfs.ext4"
+        if [[ "$(basename "$rootfs")" != "$(jq -er '.rootfs_basename' "$policy")" ||
+              ! -e "$latest_rootfs_link" ||
+              ! "$rootfs" -ef "$latest_rootfs_link" ||
+              "$(basename "$(readlink -f -- "$latest_rootfs_link")" .ext4)" != "$image_name" ]]; then
+            error "rootfs basename does not match testdata IMAGE_NAME '$image_name'"
+        fi
+    fi
+}
+
+check_embedded_kernel_config() {
+    local kernel=$1 config=$2 tool=$ikconfig_tool candidates=()
+    if [[ -z "$tool" ]]; then
+        candidates=("$asteroid_dir"/build/tmp/work-shared/*/kernel-source/scripts/extract-ikconfig)
+        if ((${#candidates[@]} != 1)) || [[ ! -f "${candidates[0]}" ]]; then
+            error "extract-ikconfig is missing or ambiguous; pass --extract-ikconfig"
+            return
+        fi
+        tool=${candidates[0]}
+    fi
+    if [[ ! -f "$tool" ]]; then
+        error "extract-ikconfig tool is missing: $tool"
+        return
+    fi
+    if [[ ! -s "$kernel" ]]; then
+        error "image kernel is missing; cannot verify its embedded config"
+        return
+    fi
+    if ! sh "$tool" "$kernel" >"$tmpdir/embedded-config" 2>/dev/null ||
+       [[ ! -s "$tmpdir/embedded-config" ]]; then
+        error "could not extract embedded IKCONFIG from the image kernel"
+        return
+    fi
+    if ! cmp -s "$tmpdir/embedded-config" "$config"; then
+        error "kernel config differs from the IKCONFIG embedded in the image kernel"
+    fi
+}
+
 parse_args() {
     while (($#)); do
         case "$1" in
-            --rootfs|--boot|--initramfs|--manifest|--testdata|--kernel-config|--policy|--revisions|--source-fence|--source-root)
+            --rootfs|--boot|--initramfs|--manifest|--testdata|--kernel-config|--policy|--revisions|--source-fence|--source-root|--deploy-dir|--extract-ikconfig|--check-embedded-config-only)
                 (($# >= 2)) || fatal "$1 requires a value"
                 case "$1" in
-                    --rootfs) rootfs=$2 ;;
-                    --boot) boot=$2 ;;
+                    --rootfs) rootfs=$2; rootfs_explicit=1 ;;
+                    --boot) boot=$2; boot_explicit=1 ;;
                     --initramfs) initramfs=$2 ;;
                     --manifest) manifest=$2 ;;
                     --testdata) testdata=$2 ;;
@@ -545,6 +605,9 @@ parse_args() {
                     --revisions) revisions=$2 ;;
                     --source-fence) source_fence=$2 ;;
                     --source-root) source_root=$2 ;;
+                    --deploy-dir) deploy_dir_arg=$2 ;;
+                    --extract-ikconfig) ikconfig_tool=$2 ;;
+                    --check-embedded-config-only) embedded_config_only=$2 ;;
                 esac
                 shift 2
                 ;;
@@ -554,6 +617,10 @@ parse_args() {
                 ;;
             --check-cyttsp-patch-only)
                 cyttsp_patch_only=1
+                shift
+                ;;
+            --check-deploy-link-only)
+                deploy_link_only=1
                 shift
                 ;;
             -h|--help)
@@ -568,6 +635,15 @@ parse_args() {
 }
 
 parse_args "$@"
+
+if [[ -n "$deploy_dir_arg" ]]; then
+    [[ -d "$deploy_dir_arg" ]] || fatal "deploy directory is missing: $deploy_dir_arg"
+    deploy_dir="$(cd -- "$deploy_dir_arg" && pwd -P)"
+    ((rootfs_explicit)) ||
+        rootfs="$deploy_dir/asteroid-image-beluga.rootfs-current.ext4"
+    ((boot_explicit)) ||
+        boot="$deploy_dir/zImage-dtb-beluga.fastboot"
+fi
 
 for command_name in awk cmp debugfs dd find git grep jq mktemp od readlink \
     sed sha256sum stat tar tr; do
@@ -588,6 +664,27 @@ if ((cyttsp_patch_only)); then
     tmpdir="$(mktemp -d)"
     check_cyttsp_patch_scope
     printf 'CYTTSP5 patch scope summary: %d error(s)\n' "$errors"
+    ((errors == 0)) || exit 1
+    exit 0
+fi
+
+if [[ -n "$embedded_config_only" ]]; then
+    [[ -f "$kernel_config" ]] || fatal "--kernel-config must name an existing file"
+    tmpdir="$(mktemp -d)"
+    check_embedded_kernel_config "$embedded_config_only" "$kernel_config"
+    printf 'Embedded config summary: %d error(s)\n' "$errors"
+    ((errors == 0)) || exit 1
+    exit 0
+fi
+
+if ((deploy_link_only)); then
+    [[ -f "$rootfs" && -f "$testdata" ]] ||
+        fatal "--check-deploy-link-only needs existing --rootfs and --testdata"
+    jq -e . "$testdata" >/dev/null 2>&1 || fatal "testdata is not valid JSON"
+    image_name="$(json_string '.IMAGE_NAME')"
+    check_rootfs_image_name
+    printf 'Deploy link rootfs: %s\n' "$rootfs"
+    printf 'Deploy link summary: %d error(s)\n' "$errors"
     ((errors == 0)) || exit 1
     exit 0
 fi
@@ -634,8 +731,7 @@ machine="$(json_string '.MACHINE')"
 image_name="$(json_string '.IMAGE_NAME')"
 [[ "$machine" == "$(jq -er '.machine' "$policy")" ]] ||
     error "testdata MACHINE is '$machine'"
-[[ "$(basename "$rootfs" .ext4)" == "$image_name" ]] ||
-    error "rootfs basename does not match testdata IMAGE_NAME '$image_name'"
+check_rootfs_image_name
 
 rootfs_mtime="$(stat -Lc '%Y' "$rootfs")"
 max_skew="$(jq -er '.max_pair_skew_seconds' "$policy")"
@@ -729,9 +825,10 @@ config_mtime="$(stat -Lc '%Y' "$kernel_config")"
 config_skew=$((rootfs_mtime - config_mtime))
 ((config_skew < 0)) && config_skew=$((-config_skew))
 if ((config_skew > max_skew)); then
-    error "kernel config timestamp skew exceeds ${max_skew}s"
+    warning "reproducible kernel config timestamp skew exceeds ${max_skew}s"
 fi
 check_hash "$kernel_config"
+check_embedded_kernel_config "${rootfs_kernel:-}" "$kernel_config"
 check_kernel_symbols intermediate
 if ((qualification)); then
     check_kernel_symbols qualification

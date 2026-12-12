@@ -673,7 +673,7 @@ validate_assertions() {
         "PASS WCNSS/audio/modem terminal truth matches raw PIL state"
         "PASS touch inactive with exact cyttsp driver/gesture"
         "PASS suspend active and autosleep mem"
-        "PASS MCE owner/display query succeeds with no mce_mux lock"
+        "PASS MCE unit is masked while the compatibility name is powerd-owned and off"
         "PASS on-watch battery percentage is available and charging is false"
         "PASS lifecycle Week display/input off with warm user residency and path ordering"
         "PASS audio modules=0, wlan modules=0, loader=0-or-missing"
@@ -778,7 +778,7 @@ validate_final_state() {
     done
 
     for unit in \
-        mce.service dsme.service android-init.service usb-moded.service \
+        dsme.service android-init.service usb-moded.service \
         android-tools-adbd.service bolide-powerd.service \
         suspend-helper.service bolide-user-lifecycle-init.service \
         bolide-user-warm.service; do
@@ -786,6 +786,9 @@ validate_final_state() {
         require_runtime_field "$runtime" unit "$unit" UnitFileState enabled
         require_runtime_field "$runtime" unit "$unit" ActiveState active
     done
+    require_runtime_field "$runtime" unit mce.service LoadState masked
+    require_runtime_field "$runtime" unit mce.service UnitFileState masked
+    require_runtime_field "$runtime" unit mce.service ActiveState inactive
     require_runtime_field "$runtime" unit bolide-user-policy.path LoadState loaded
     require_runtime_field "$runtime" unit bolide-user-policy.path UnitFileState enabled
     require_runtime_field "$runtime" unit bolide-user-policy.path ActiveState active
@@ -818,7 +821,7 @@ validate_final_state() {
     require_runtime_field "$runtime" state hardware-touch reason stopped
     require_runtime_field "$runtime" state suspend state active
     require_runtime_field "$runtime" state suspend reason \
-        autosleep-mce-compositor-ready
+        autosleep-native-powerd-compositor-ready
 
     jq -e --argjson boundary "$capture_ms" '
         .active_profile == "week" and
@@ -883,6 +886,11 @@ validate_final_state() {
         .health.workout_active == false and
         .health.hr_sampling_mode == "ten_minute_burst" and
         .health.hr_burst_active == false and
+        .health.hr_cadence_seconds == 600 and
+        .health.hr_wake_alarm_armed == true and
+        .health.hr_wake_alarm_fault == "" and
+        .health.step_recovery_cadence_seconds == 600 and
+        .health.step_recovery_coalesced == true and
         (.health.hr_misses | type == "number" and . == floor and . >= 0) and
         (.health.hr_duplicates_rejected |
             type == "number" and . == floor and . >= 0) and
@@ -910,11 +918,23 @@ validate_final_state() {
     ' "$powerd" >/dev/null ||
         fatal "$label powerd final state is not unambiguous Week/off terminal truth"
 
+    local mce_owner powerd_owner
+    mce_owner="$(
+        awk '/^owner$/{wanted=1; next}
+             wanted && /string/{print; exit}' "$mce"
+    )"
+    powerd_owner="$(
+        awk '/^powerd-owner$/{wanted=1; next}
+             wanted && /string/{print; exit}' "$mce"
+    )"
     [[ "$(grep -Fxc 'owner' "$mce")" -eq 1 &&
+       "$(grep -Fxc 'powerd-owner' "$mce")" -eq 1 &&
        "$(grep -Fxc 'display' "$mce")" -eq 1 &&
-       "$(grep -c 'boolean true' "$mce")" -eq 1 &&
-       "$(grep -c 'string "display_off"' "$mce")" -eq 1 ]] ||
-        fatal "$label MCE owner/display evidence is missing or ambiguous"
+       "$mce_owner" == "$powerd_owner" &&
+       -n "$(grep -E '^[[:space:]]*string ":1\.[0-9]+"$' \
+           <<<"$mce_owner")" &&
+       "$(grep -Fc 'string "off"' "$mce")" -eq 1 ]] ||
+        fatal "$label powerd-owned MCE compatibility evidence is missing or ambiguous"
 
     if [[ "$label" == "start" ]]; then
         start_battery_percent="$(jq -er '.battery.level' "$powerd")"

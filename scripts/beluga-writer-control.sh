@@ -66,9 +66,17 @@ writer_timed_state()
     fi
     if ((allow_user_bus_down)); then
         user_manager_state="$(
-            writer_systemctl_state "user@1000.service"
-        )" || return 1
-        if [[ "$user_manager_state" != "active" ]]; then
+            writer_systemctl_state "user@1000.service" || true
+        )"
+        if [[ -z "$user_manager_state" ]]; then
+            user_manager_state="$(
+                writer_remote \
+                    "systemctl is-active user@1000.service 2>/dev/null || true" |
+                    tr -d '\r\n'
+            )" || return 1
+        fi
+        if [[ "$user_manager_state" == "inactive" ||
+              "$user_manager_state" == "failed" ]]; then
             printf 'inactive\n'
             return 0
         fi
@@ -189,11 +197,12 @@ assert_writers_quiesced()
     for unit in "${writer_units[@]}"; do
         state="$(writer_state "$unit" 1)" ||
             fatal "could not verify writer quiescence for $unit"
-        if [[ "$state" == "active" ||
+        if [[ "$state" == "inactive" ||
               ( "$state" == "failed" &&
-                "${unit_initial_state[$unit]}" != "failed" ) ]]; then
-            fatal "writer reactivated or failed to stop: $unit ($state)"
+                "${unit_initial_state[$unit]}" == "failed" ) ]]; then
+            continue
         fi
+        fatal "writer reactivated or failed to stop: $unit ($state)"
     done
 }
 

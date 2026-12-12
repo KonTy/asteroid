@@ -100,6 +100,7 @@ case "$remote" in
         esac
         ;;
     *'printf "epoch_ms\t'*)
+        uptime=700.00
         case "$SFW_PHASE" in
             preflight)
                 epoch_ms=1760000000000
@@ -108,6 +109,12 @@ case "$remote" in
             display-off)
                 epoch_ms=1760000060000
                 boot_id=boot-a
+                uptime=760.00
+                case "${SFW_FAULT:-}" in
+                    wall-clock-backward) epoch_ms=1759999960000 ;;
+                    uptime-short) uptime=759.99 ;;
+                    uptime-long) uptime=1600.01 ;;
+                esac
                 ;;
             post-reboot)
                 epoch_ms=1760000120000
@@ -131,9 +138,15 @@ case "$remote" in
             boot-a) printf 'boot_epoch_s\t1759999300\n' ;;
             boot-b) printf 'boot_epoch_s\t1760000068\n' ;;
         esac
-        printf 'uptime\t700.0\n'
+        printf 'uptime\t%s\n' "$uptime"
         printf 'sensor_subsystem\tactive\n'
         printf 'sensorfw_owner\ttrue\n'
+        printf 'invocation_bolide-powerd.service\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n'
+        case "${SFW_FAULT:-}" in
+            missing-invocation) : ;;
+            sensor-restarted) printf 'invocation_sensorfwd.service\tcccccccccccccccccccccccccccccccc\n' ;;
+            *) printf 'invocation_sensorfwd.service\tbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' ;;
+        esac
         printf 'snshub_data\tpresent\n'
         printf 'sns_batch\tpresent\n'
         case "${SFW_FAULT:-}" in
@@ -141,6 +154,12 @@ case "$remote" in
             raw-step-malformed) printf 'raw_step_counter\t(u) 105\n' ;;
             raw-step-stale) printf 'raw_step_counter\t(tu) 10000000 105\n' ;;
             raw-step-unchanged) printf 'raw_step_counter\t(tu) 70000000 100\n' ;;
+            raw-step-mismatch)
+                case "$SFW_PHASE" in
+                    preflight) printf 'raw_step_counter\t(tu) 10000000 101\n' ;;
+                    *) printf 'raw_step_counter\t(tu) 70000000 106\n' ;;
+                esac
+                ;;
             *)
                 case "$SFW_PHASE" in
                     preflight) printf 'raw_step_counter\t(tu) 10000000 100\n' ;;
@@ -191,10 +210,10 @@ case "$remote" in
             caller:"bolide-powerd-health",
             purpose:"daily-hardware-step-counter",
             sensor:"step_count",
-            interval_ms:300000,
-            ttl_ms:600000,
+            interval_ms:600000,
+            ttl_ms:900000,
             acquired_at_ms:1760000000000,
-            expires_at_ms:1760000600000
+            expires_at_ms:1760000900000
         }')"
         if [[ "${SFW_FAULT:-}" == "extra-lease" ]]; then
             extra="$(jq -cn '{
@@ -220,6 +239,7 @@ case "$remote" in
             --argjson misses "$misses" \
             --argjson duplicates "$duplicates" \
             --arg stepSource "$step_source" \
+            --arg fault "${SFW_FAULT:-}" \
             --argjson leases "$leases" \
             '{
                 active_profile:"week",
@@ -233,12 +253,18 @@ case "$remote" in
                     workout_active:false,
                     hr_sampling_mode:"ten_minute_burst",
                     hr_burst_active:false,
+                    hr_cadence_seconds:600,
+                    hr_wake_alarm_armed:true,
+                    hr_wake_alarm_fault:"",
+                    step_recovery_cadence_seconds:600,
+                    step_recovery_coalesced:true,
                     hr_attempt:$attempt,
                     hr_misses:$misses,
                     hr_duplicates_rejected:$duplicates,
                     last_hr_source_ts_ms:$lastHr,
                     last_hr_quality:0,
                     step_source:$stepSource,
+                    step_state_dirty:($fault == "step-state-dirty"),
                     last_step_counter:$step,
                     last_step_source_ts_ms:$stepTs
                 },
@@ -252,15 +278,17 @@ case "$remote" in
         reply_json "$state"
         ;;
     *"ProfileManager.GetSensorDiagnostics"*)
-        lease="$(jq -cn '{
-            lease_id:"step-lease",
+        lease_id=step-lease
+        [[ "${SFW_FAULT:-}" != "new-step-lease" ]] || lease_id=other-step-lease
+        lease="$(jq -cn --arg id "$lease_id" '{
+            lease_id:$id,
             caller:"bolide-powerd-health",
             purpose:"daily-hardware-step-counter",
             sensor:"step_count",
-            interval_ms:300000,
-            ttl_ms:600000,
+            interval_ms:600000,
+            ttl_ms:900000,
             acquired_at_ms:1760000000000,
-            expires_at_ms:1760000600000
+            expires_at_ms:1760000900000
         }')"
         leases="$(jq -cn --argjson step "$lease" '[$step]')"
         if [[ "${SFW_FAULT:-}" == "extra-lease" ]]; then
@@ -344,7 +372,7 @@ case "$remote" in
         reply_json '{"enabled":true,"heart_rate":{"enabled":true,"minimum_mode":"low","sampling_mode":"ten_minute_burst","cadence_seconds":600},"steps":{"enabled":true,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0},"hrv":{"enabled":false},"spo2":{"enabled":false}}'
         ;;
     *"ProfileManager.GetProfile"*)
-        reply_json '{"id":"week","sensors":{"accelerometer":"off","gyroscope":"off","heart_rate":"off","hrv":"off","spo2":"off","barometer":"off","compass":"off","ambient_light":"off","gps":"off"},"sampling":{"heart_rate":{"mode":"ten_minute_burst","interval_minutes":10},"step_counter":{"mode":"profile","interval_minutes":5}},"features":{"dedicated_step_counter":true}}'
+        reply_json '{"id":"week","sensors":{"accelerometer":"off","gyroscope":"off","heart_rate":"off","hrv":"off","spo2":"off","barometer":"off","compass":"off","ambient_light":"off","gps":"off"},"sampling":{"heart_rate":{"mode":"ten_minute_burst","interval_minutes":10},"step_counter":{"mode":"profile","interval_minutes":10}},"features":{"dedicated_step_counter":true}}'
         ;;
     *"ProfileManager.GetActiveProfile"*)
         printf 'method return\n   string "week"\n'
@@ -488,6 +516,12 @@ expect_failure "uninitialized hardware counter accepted" \
     run_gate preflight "$tmpdir/step-absent" raw-step-absent
 expect_failure "malformed hardware counter accepted" \
     run_gate preflight "$tmpdir/step-malformed" raw-step-malformed
+expect_failure "uncommitted step baseline accepted" \
+    run_gate preflight "$tmpdir/step-dirty" step-state-dirty
+expect_failure "mismatched step baseline accepted" \
+    run_gate preflight "$tmpdir/step-mismatch" raw-step-mismatch
+expect_failure "missing SensorFW invocation accepted" \
+    run_gate preflight "$tmpdir/no-invocation" missing-invocation
 expect_failure "phase replay accepted" \
     run_gate preflight "$positive"
 
@@ -495,10 +529,28 @@ display_negative="$tmpdir/display-negative"
 copy_prefix "$positive" "$display_negative" 00-preflight
 expect_failure "display-on state accepted" \
     run_gate display-off "$display_negative" display-on
-for fault in step-unchanged raw-step-stale raw-step-unchanged; do
+clock_jump="$tmpdir/display-clock-jump"
+copy_prefix "$positive" "$clock_jump" 00-preflight
+run_gate display-off "$clock_jump" wall-clock-backward >/dev/null
+for fault in uptime-short uptime-long step-unchanged raw-step-stale raw-step-unchanged raw-step-mismatch step-state-dirty; do
     destination="$tmpdir/display-$fault"
     copy_prefix "$positive" "$destination" 00-preflight
-    expect_failure "no real step progress: $fault" \
+    case "$fault" in
+        uptime-*) reason="outside 60..900s" ;;
+        raw-step-stale|raw-step-unchanged) reason="raw SensorFW step timestamp or count did not advance" ;;
+        step-unchanged|raw-step-mismatch) reason="does not match powerd's count" ;;
+        step-state-dirty) reason="not durably committed" ;;
+    esac
+    if output="$(run_gate display-off "$destination" "$fault" 2>&1)"; then
+        fail "display-off accepted invalid evidence: $fault"
+    fi
+    [[ "$output" == *"$reason"* ]] ||
+        fail "display-off did not distinguish $fault: $output"
+done
+for fault in sensor-restarted new-step-lease; do
+    destination="$tmpdir/display-$fault"
+    copy_prefix "$positive" "$destination" 00-preflight
+    expect_failure "different live step session accepted: $fault" \
         run_gate display-off "$destination" "$fault"
 done
 

@@ -32,7 +32,7 @@ done
 jq -e . "$scripts_dir"/*.json >/dev/null
 jq -e '
     ([.system_masks.intermediate[]] |
-        sort == ["getty@tty1.service","ofono.service",
+        sort == ["getty@tty1.service","mce.service","ofono.service",
                  "serial-getty@ttyHSL0.service","serial-getty@ttyMSM0.service",
                  "serial-getty@ttyS0.service","systemd-tmpfiles-clean.timer"]) and
     (.user_masks.intermediate == ["asteroid-btsyncd.service"]) and
@@ -49,7 +49,7 @@ jq -e '
     (.required_rootfs_paths | index("/usr/bin/flock") != null) and
     (.required_rootfs_file_lines |
         any(.path == "/usr/lib/systemd/system/bolide-powerd.service.d/10-no-boot-radio.conf"
-            and .line == "Wants=mce.service")) and
+            and .line == "Environment=BOLIDE_NATIVE_DISPLAY=1")) and
     (.cyttsp_0024_patch.allowed_paths |
         sort == ["drivers/input/touchscreen/cyttsp5/cyttsp5_core.c",
                  "drivers/input/touchscreen/cyttsp5/cyttsp5_platform.c"]) and
@@ -228,6 +228,115 @@ fi
 grep -Fq 'CYTTSP5 0024 patch contains forbidden scope: easy_wakeup_gesture' \
     "$cyttsp_failure_log" ||
     fail "CYTTSP5 forbidden removed-line error was not reported"
+
+printf '== Alternate deploy directory link ==\n'
+alt_deploy="$tmpdir/alt-deploy"
+other_deploy="$tmpdir/other-deploy"
+mkdir -p "$alt_deploy" "$other_deploy"
+printf image >"$alt_deploy/asteroid-image-beluga.rootfs-20260101.ext4"
+printf image >"$other_deploy/asteroid-image-beluga.rootfs-20260202.ext4"
+printf '{"IMAGE_NAME":"asteroid-image-beluga.rootfs-20260101"}\n' >"$alt_deploy/testdata.json"
+ln -s asteroid-image-beluga.rootfs-20260101.ext4 \
+    "$alt_deploy/asteroid-image-beluga.rootfs.ext4"
+ln -s asteroid-image-beluga.rootfs-20260101.ext4 \
+    "$alt_deploy/asteroid-image-beluga.rootfs-current.ext4"
+deploy_link_check() {
+    "$scripts_dir/verify-beluga-artifacts.sh" --check-deploy-link-only \
+        --policy "$cyttsp_policy" --testdata "$alt_deploy/testdata.json" "$@"
+}
+deploy_link_check --rootfs "$alt_deploy/asteroid-image-beluga.rootfs-current.ext4" \
+    --deploy-dir "$alt_deploy" >/dev/null ||
+    fail "valid alternate deploy directory pair was rejected"
+if deploy_link_check \
+    --rootfs "$alt_deploy/asteroid-image-beluga.rootfs-current.ext4" \
+    >/dev/null 2>&1; then
+    fail "alternate deploy pair was accepted without --deploy-dir"
+fi
+ln -sf asteroid-image-beluga.rootfs-20260202.ext4 \
+    "$other_deploy/asteroid-image-beluga.rootfs.ext4"
+ln -s asteroid-image-beluga.rootfs-20260202.ext4 \
+    "$other_deploy/asteroid-image-beluga.rootfs-current.ext4"
+if deploy_link_check \
+    --rootfs "$other_deploy/asteroid-image-beluga.rootfs-current.ext4" \
+    --deploy-dir "$other_deploy" >/dev/null 2>&1; then
+    fail "link whose IMAGE_NAME mismatches testdata was accepted"
+fi
+if deploy_link_check \
+    --rootfs "$other_deploy/asteroid-image-beluga.rootfs-current.ext4" \
+    --deploy-dir "$alt_deploy" >/dev/null 2>&1; then
+    fail "rootfs outside the named deploy directory was accepted"
+fi
+if deploy_link_check --rootfs "$alt_deploy/asteroid-image-beluga.rootfs-current.ext4" \
+    --deploy-dir "$tmpdir/missing" >/dev/null 2>&1; then
+    fail "missing deploy directory was accepted"
+fi
+
+fake_asteroid="$tmpdir/fake-asteroid"
+fake_default="$fake_asteroid/build/tmp/deploy/images/beluga"
+mkdir -p "$fake_asteroid/scripts" "$fake_default"
+cp "$scripts_dir/verify-beluga-artifacts.sh" "$fake_asteroid/scripts/"
+cp "$scripts_dir/beluga-image-policy.json" "$fake_asteroid/scripts/" 2>/dev/null || true
+printf image >"$fake_default/asteroid-image-beluga.rootfs-20260303.ext4"
+ln -s asteroid-image-beluga.rootfs-20260303.ext4 \
+    "$fake_default/asteroid-image-beluga.rootfs-current.ext4"
+ln -s asteroid-image-beluga.rootfs-20260303.ext4 \
+    "$fake_default/asteroid-image-beluga.rootfs.ext4"
+printf '{"IMAGE_NAME":"asteroid-image-beluga.rootfs-20260303"}\n' >"$tmpdir/fake-testdata.json"
+explicit_out="$("$fake_asteroid/scripts/verify-beluga-artifacts.sh" \
+    --check-deploy-link-only --policy "$cyttsp_policy" \
+    --testdata "$tmpdir/fake-testdata.json" \
+    --rootfs "$fake_default/asteroid-image-beluga.rootfs-current.ext4" \
+    --deploy-dir "$alt_deploy" 2>&1 || true)"
+grep -q "rootfs: $fake_default/" <<<"$explicit_out" ||
+    fail "explicit --rootfs equal to the default was rewritten by --deploy-dir: $explicit_out"
+
+printf '== Embedded kernel config binding ==\n'
+ik_tool="$scripts_dir/../build/tmp/work-shared/beluga/kernel-source/scripts/extract-ikconfig"
+ik_dir="$tmpdir/ikconfig"
+mkdir -p "$ik_dir"
+printf 'CONFIG_A=y\n# CONFIG_B is not set\n' >"$ik_dir/config-on"
+printf '# CONFIG_A is not set\n# CONFIG_B is not set\n' >"$ik_dir/config-off"
+{ printf 'padding'; printf 'IKCFG_ST'; gzip -n -c "$ik_dir/config-on"; printf 'IKCFG_ED'; } >"$ik_dir/kernel-on"
+printf 'kernel without embedded config\n' >"$ik_dir/kernel-none"
+ik_cp() {
+    "$scripts_dir/verify-beluga-artifacts.sh" --policy "$cyttsp_policy" \
+        --check-embedded-config-only "$1" --kernel-config "$2" "${@:3}"
+}
+if [[ -f "$ik_tool" ]]; then
+    cp "$ik_tool" "$ik_dir/extract-ikconfig"
+    ik_cp "$ik_dir/kernel-on" "$ik_dir/config-on" \
+        --extract-ikconfig "$ik_dir/extract-ikconfig" >/dev/null ||
+        fail "matching embedded config was rejected"
+    ik_cp "$ik_dir/kernel-on" "$ik_dir/config-off" \
+        --extract-ikconfig "$ik_dir/extract-ikconfig" >/dev/null 2>&1 &&
+        fail "mismatching external config was accepted"
+    ik_cp "$ik_dir/kernel-none" "$ik_dir/config-on" \
+        --extract-ikconfig "$ik_dir/extract-ikconfig" >/dev/null 2>&1 &&
+        fail "kernel without embedded config was accepted"
+    ik_cp "$ik_dir/kernel-on" "$ik_dir/config-on" \
+        --extract-ikconfig "$ik_dir/missing-tool" >/dev/null 2>&1 &&
+        fail "missing extractor tool was accepted"
+    ik_cp "$ik_dir/missing-kernel" "$ik_dir/config-on" \
+        --extract-ikconfig "$ik_dir/extract-ikconfig" >/dev/null 2>&1 &&
+        fail "missing kernel was accepted"
+else
+    printf 'extract-ikconfig unavailable; embedded config tests skipped\n'
+fi
+fake_ik="$fake_asteroid/build/tmp/work-shared/beluga/kernel-source/scripts"
+fake_ik_cp() {
+    "$fake_asteroid/scripts/verify-beluga-artifacts.sh" --policy "$cyttsp_policy" \
+        --check-embedded-config-only "$ik_dir/kernel-on" --kernel-config "$1"
+}
+fake_ik_cp "$ik_dir/config-on" >/dev/null 2>&1 &&
+    fail "default lookup succeeded without a kernel source tree"
+if [[ -f "$ik_dir/extract-ikconfig" ]]; then
+    mkdir -p "$fake_ik"
+    cp "$ik_dir/extract-ikconfig" "$fake_ik/"
+    fake_ik_cp "$ik_dir/config-on" >/dev/null ||
+        fail "default extractor lookup rejected a matching config"
+    fake_ik_cp "$ik_dir/config-off" >/dev/null 2>&1 &&
+        fail "default extractor lookup accepted a mismatching config"
+fi
 
 printf '== IPK maintainer-script contracts ==\n'
 write_fake_prerm_ipk() {
@@ -439,8 +548,66 @@ expect_failure "meta-smartwatch fence mutation" \
     --revisions "$symlink_fence_source/source-revisions.tsv" \
     --verify "$symlink_fence"
 
+printf '== current artifact publication ==\n'
+publish_deploy="$tmpdir/publish-deploy"
+mkdir -p "$publish_deploy"
+publish_files=(
+    asteroid-image-beluga.rootfs-20261130.ext4
+    asteroid-image-beluga.rootfs-20261130.manifest
+    asteroid-image-beluga.rootfs-20261130.testdata.json
+    initramfs-android-image-beluga-20261130.cpio.gz
+)
+publish_links=(
+    asteroid-image-beluga.rootfs.ext4
+    asteroid-image-beluga.rootfs.manifest
+    asteroid-image-beluga.rootfs.testdata.json
+    initramfs-android-image-beluga.cpio.gz
+)
+publish_current=(
+    asteroid-image-beluga.rootfs-current.ext4
+    asteroid-image-beluga.rootfs-current.manifest
+    asteroid-image-beluga.rootfs-current.testdata.json
+    initramfs-android-image-beluga-current.cpio.gz
+)
+for index in "${!publish_files[@]}"; do
+    printf 'first-%s\n' "$index" >"$publish_deploy/${publish_files[index]}"
+    ln -s "${publish_files[index]}" \
+        "$publish_deploy/${publish_links[index]}"
+done
+"$scripts_dir/publish-beluga-current-artifacts.sh" "$publish_deploy" >/dev/null
+for index in "${!publish_files[@]}"; do
+    [[ -f "$publish_deploy/${publish_current[index]}" &&
+       ! -L "$publish_deploy/${publish_current[index]}" &&
+       "$publish_deploy/${publish_links[index]}" -ef \
+           "$publish_deploy/${publish_current[index]}" ]] ||
+        fail "publisher did not create a current hard link: ${publish_current[index]}"
+done
+"$scripts_dir/publish-beluga-current-artifacts.sh" "$publish_deploy" >/dev/null
+for index in "${!publish_files[@]}"; do
+    [[ -f "$publish_deploy/${publish_current[index]}" &&
+       ! -L "$publish_deploy/${publish_current[index]}" &&
+       "$publish_deploy/${publish_links[index]}" -ef \
+           "$publish_deploy/${publish_current[index]}" ]] ||
+        fail "publisher was not idempotent: ${publish_current[index]}"
+done
+for index in "${!publish_files[@]}"; do
+    replacement="${publish_files[index]/20261130/20261201}"
+    printf 'second-%s\n' "$index" >"$publish_deploy/$replacement"
+    ln -sfn "$replacement" "$publish_deploy/${publish_links[index]}"
+done
+"$scripts_dir/publish-beluga-current-artifacts.sh" "$publish_deploy" >/dev/null
+for index in "${!publish_files[@]}"; do
+    expected="second-$index"
+    actual="$(cat "$publish_deploy/${publish_current[index]}")"
+    [[ "$actual" == "$expected" &&
+       "$publish_deploy/${publish_links[index]}" -ef \
+           "$publish_deploy/${publish_current[index]}" ]] ||
+        fail "publisher did not atomically refresh: ${publish_current[index]}"
+done
+"$scripts_dir/publish-beluga-current-artifacts.sh" "$publish_deploy" >/dev/null
+
 "$scripts_dir/verify-beluga-build-entrypoints.sh"
- "$scripts_dir/verify-beluga-build-entrypoints.sh" --source-frozen \
+"$scripts_dir/verify-beluga-build-entrypoints.sh" --source-frozen \
     --evidence-file "$tmpdir/source-provenance.tsv"
 grep -Eq $'^asteroid\t[0-9a-f]{40}\t[0-9a-f]{40}\t(true|false)\t(dirty|clean)\t' \
     "$tmpdir/source-provenance.tsv" ||
@@ -513,12 +680,15 @@ grep -Fq 'test-qualify-beluga-runtime.sh' "$final_gate_plan" ||
     fail "final gate plan lacks fake runtime qualification test"
 grep -Fq 'real powerd XML -> shell display parser' "$final_gate_plan" ||
     fail "final gate plan lacks the real XML display-contract test"
-grep -Fq '30. enforce NEW_FILE age, then transition 231aef53' \
+grep -Fq '31. enforce NEW_FILE age, then transition 231aef53' \
     "$final_gate_plan" ||
     fail "final gate plan lacks ADB-to-Fastboot transition"
-grep -Fq '32. transition 231aef53 from verified Fastboot back to ADB' \
+grep -Fq '33. transition 231aef53 from verified Fastboot back to ADB' \
     "$final_gate_plan" ||
     fail "final gate plan lacks Fastboot-to-ADB recovery"
+grep -Fq '27. ./scripts/publish-beluga-current-artifacts.sh' \
+    "$final_gate_plan" ||
+    fail "final gate plan lacks stable current-artifact publication"
 grep -Fq -- '--source-fence FENCE' "$final_gate_plan" ||
     fail "final gate plan lacks source-fence pairing"
 grep -Fq 'flash-beluga-data-safe.sh --serial' \
@@ -547,6 +717,9 @@ kernel_patch_line="$(grep -n \
     fail "IPK maintainer scripts are not checked before the kernel build"
 artifact_line="$(grep -n 'run_logged "\$script_dir/verify-beluga-artifacts.sh"' \
     "$scripts_dir/beluga-final-gate.sh" | head -1 | cut -d: -f1)"
+publish_line="$(grep -n \
+    'run_logged "\$script_dir/publish-beluga-current-artifacts.sh"' \
+    "$scripts_dir/beluga-final-gate.sh" | head -1 | cut -d: -f1)"
 export_line="$(grep -n 'run_logged "\$script_dir/export-beluga-data-adb.sh"' \
     "$scripts_dir/beluga-final-gate.sh" | cut -d: -f1)"
 flash_line="$(grep -n 'run_logged "\$script_dir/flash-beluga-data-safe.sh"' \
@@ -555,9 +728,10 @@ enter_fastboot_line="$(grep -n -- '--to-fastboot --execute' \
     "$scripts_dir/beluga-final-gate.sh" | tail -1 | cut -d: -f1)"
 leave_fastboot_line="$(grep -n -- '--to-android --execute' \
     "$scripts_dir/beluga-final-gate.sh" | tail -1 | cut -d: -f1)"
-[[ -n "$artifact_line" && -n "$export_line" &&
+[[ -n "$publish_line" && -n "$artifact_line" && -n "$export_line" &&
    -n "$enter_fastboot_line" && -n "$flash_line" &&
    -n "$leave_fastboot_line" &&
+   "$publish_line" -lt "$artifact_line" &&
    "$artifact_line" -lt "$export_line" &&
    "$export_line" -lt "$enter_fastboot_line" &&
    "$enter_fastboot_line" -lt "$flash_line" &&
@@ -939,6 +1113,38 @@ if grep -Eq ' flash (userdata|boot) ' "$FASTBOOT_LOG"; then
     fail "dry-run invoked a flash command"
 fi
 
+mkdir -p "$flash_case/alt-deploy"
+: >"$FLASH_VERIFIER_LOG"
+"$flash_case/flash-beluga-data-safe.sh" \
+    --serial TEST-123 \
+    --archive "$flash_case/data.tar" \
+    --source-fence "$flash_case/source-fence.tsv" \
+    --rootfs "$flash_case/rootfs.ext4" \
+    --boot "$flash_case/boot.fastboot" >/dev/null
+grep -Fq -- '--deploy-dir' "$FLASH_VERIFIER_LOG" &&
+    fail "deploy-dir forwarded although not requested"
+: >"$FLASH_VERIFIER_LOG"
+"$flash_case/flash-beluga-data-safe.sh" \
+    --serial TEST-123 \
+    --archive "$flash_case/data.tar" \
+    --source-fence "$flash_case/source-fence.tsv" \
+    --rootfs "$flash_case/rootfs.ext4" \
+    --boot "$flash_case/boot.fastboot" \
+    --deploy-dir "$flash_case/alt-deploy" >/dev/null
+grep -Fq -- "--deploy-dir $(cd "$flash_case/alt-deploy" && pwd -P)" \
+    "$FLASH_VERIFIER_LOG" || fail "deploy-dir was not forwarded to the verifier"
+expect_failure "missing deploy dir" \
+    "$flash_case/flash-beluga-data-safe.sh" \
+    --serial TEST-123 \
+    --archive "$flash_case/data.tar" \
+    --source-fence "$flash_case/source-fence.tsv" \
+    --rootfs "$flash_case/rootfs.ext4" \
+    --boot "$flash_case/boot.fastboot" \
+    --deploy-dir "$flash_case/nope"
+: >"$FASTBOOT_LOG"
+"$flash_case/flash-beluga-data-safe.sh" --help | grep -Fq -- '--deploy-dir' ||
+    fail "flash helper help does not document --deploy-dir"
+
 : >"$FASTBOOT_LOG"
 expect_failure "wrong fastboot product" env \
     FASTBOOT_BIN="$flash_case/fastboot" \
@@ -1130,7 +1336,11 @@ case "$command_name" in
             *"systemctl show "*"--property=ActiveState --value"*)
                 unit="${command_text#*systemctl show }"
                 unit="${unit%% *}"
-                if fake_unit_active "$unit"; then
+                if [[ "$unit" == "bolide-powerd.service" &&
+                      -f "$FAKE_WRITER_STATE_FILE.transition" ]]; then
+                    rm -f -- "$FAKE_WRITER_STATE_FILE.transition"
+                    echo activating
+                elif fake_unit_active "$unit"; then
                     echo active
                 else
                     echo inactive
@@ -1262,6 +1472,9 @@ case "$command_name" in
                -f "$FAKE_ADB_REMOTE_DIR/$(basename "$remote_path")" ]] ||
                 exit 1
             [[ "${FAKE_ADB_TAR_FAIL:-0}" != "1" ]] || exit 1
+            if [[ "${FAKE_WRITER_TRANSITION_DURING_TAR:-0}" == "1" ]]; then
+                : >"$FAKE_WRITER_STATE_FILE.transition"
+            fi
             cat "$FAKE_ADB_DATA_TAR"
         fi
         ;;
@@ -1303,6 +1516,7 @@ reset_fake_writers()
 {
     local desired=${1:-$FAKE_ACTIVE_UNITS}
     local unit
+    rm -f -- "$FAKE_WRITER_STATE_FILE.transition"
     : >"$FAKE_WRITER_STATE_FILE"
     for unit in $desired; do
         printf '%s\n' "$unit" >>"$FAKE_WRITER_STATE_FILE"
@@ -1550,6 +1764,23 @@ for unit in timed-qt5.service user@1000.service bolide-powerd.service \
         fail "$unit was not restored after pre-tar reactivation failure"
 done
 
+transition_archive="$tmpdir/adb-export-transition-during-tar.tar"
+transition_error="$tmpdir/adb-export-transition-during-tar.err"
+reset_fake_writers
+if FAKE_WRITER_TRANSITION_DURING_TAR=1 \
+   "$scripts_dir/export-beluga-data-adb.sh" \
+       --adb-serial TEST-123 --archive "$transition_archive" \
+       --execute >/dev/null 2>"$transition_error"; then
+    fail "writer activation during tar left a successful export"
+fi
+grep -Fq 'writer reactivated or failed to stop: bolide-powerd.service (activating)' \
+    "$transition_error" ||
+    fail "writer activation during tar was not reported"
+[[ ! -e "$transition_archive" && ! -e "$transition_archive.sha256" ]] ||
+    fail "writer activation during tar left an archive"
+grep -Fxq bolide-powerd.service "$FAKE_WRITER_STATE_FILE" ||
+    fail "powerd was not restored after the export rejected its transition"
+
 printf '== ADB restore streaming preflight ==\n'
 : >"$ADB_LOG"
 FAKE_ACTIVE_UNITS='timed-qt5.service user@1000.service bolide-powerd.service systemd-journald.service'
@@ -1688,7 +1919,7 @@ grep -Fq 'regulator_summary' "$capture_dir/00-read-commands.txt" ||
 grep -Fq 'image-manifest' "$capture_dir/17-host-artifacts.txt" ||
     fail "host image hash was not recorded"
 
-mutation_pattern='systemctl[[:space:]]+(stop|start|restart|mask|unmask)|(^|[;|[:space:]])tee([[:space:]]|$)|(^|[;|[:space:]])(mount|modprobe|rmmod|setprop|fastboot)([[:space:]]|$)|wake_unlock|autosleep|adb[[:space:]]+reboot|sqlite|(^|[[:space:]])(SELECT|INSERT)([[:space:]]|$)|echo[^;|&]* /sys|>[[:space:]]*/sys|echo[^;|&]*input_suspend|>[[:space:]]*/sys/[^[:space:];]*input_suspend'
+mutation_pattern='systemctl[[:space:]]+(stop|start|restart|mask|unmask)|(^|[;|[:space:]])tee([[:space:]]|$)|(^|[;|[:space:]])(mount|modprobe|rmmod|setprop|fastboot)([[:space:]]|$)|wake_unlock|adb[[:space:]]+reboot|sqlite|(^|[[:space:]])(SELECT|INSERT)([[:space:]]|$)|echo[^;|&]* /sys|>[[:space:]]*/sys|echo[^;|&]*input_suspend|>[[:space:]]*/sys/[^[:space:];]*input_suspend'
 if grep -REiq "$mutation_pattern" "$ADB_LOG" "$capture_dir"; then
     grep -REin "$mutation_pattern" "$ADB_LOG" "$capture_dir" >&2 || true
     fail "read-only capture issued or recorded a mutating command"
@@ -1729,6 +1960,24 @@ dry_run_output="$tmpdir/capture-dry-run.txt"
     fail "capture dry-run issued an ADB command"
 grep -Fq '78d9000.usb' "$dry_run_output" ||
     fail "capture dry-run omitted the USB electrical plan"
+
+: >"$ADB_LOG"
+attribution_dry_run="$tmpdir/capture-attribution-dry-run.txt"
+"$scripts_dir/capture-beluga-power-state.sh" \
+    --adb-serial TEST-123 --attribution --dry-run >"$attribution_dry_run"
+[[ ! -s "$ADB_LOG" ]] ||
+    fail "attribution dry-run issued an ADB command"
+for required in GetCurrentState GetBatteryHealth GetNameOwner \
+    org.nemomobile.compositor native-suspend-service-state \
+    /sys/power/autosleep /sys/power/state; do
+    grep -Fq "$required" "$attribution_dry_run" ||
+        fail "native attribution omitted $required"
+done
+if grep -Eiq "$mutation_pattern" "$attribution_dry_run"; then
+    fail "native attribution planned a mutating command"
+fi
+grep -Fq -- '--auto-start=no' "$attribution_dry_run" ||
+    fail "native attribution omitted its no-activation guard"
 
 : >"$ADB_LOG"
 capture_stdout="$tmpdir/capture-stdout.txt"

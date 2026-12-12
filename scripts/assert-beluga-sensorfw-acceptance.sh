@@ -156,6 +156,10 @@ awk "\$1 == \"btime\" {printf \"boot_epoch_s\\t%s\\n\", \$2}" /proc/stat
 printf "uptime\t"; cut -d" " -f1 /proc/uptime
 printf "sensor_subsystem\t"; systemctl is-active bolide-subsystem@sensors.service 2>/dev/null || true
 printf "sensorfw_owner\t"; dbus-send --system --print-reply --reply-timeout=3000 --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:com.nokia.SensorService 2>/dev/null | grep -q "boolean true" && echo true || echo false
+for unit in bolide-powerd.service sensorfwd.service; do
+    printf "invocation_%s\t" "$unit"
+    systemctl show "$unit" -p InvocationID --value 2>/dev/null || echo unavailable
+done
 printf "snshub_data\t"; [ -e /dev/snshub_data ] && echo present || echo missing
 printf "sns_batch\t"; [ -e /dev/sns_batch ] && echo present || echo missing
 printf "raw_step_counter\t"
@@ -213,11 +217,16 @@ require_phase_output_absent() {
 }
 
 assert_runtime_backend() {
-    local runtime=$1
+    local runtime=$1 unit invocation
     [[ "$(runtime_value "$runtime" sensor_subsystem)" == "active" ]] ||
         fatal "bolide-subsystem@sensors is not active"
     [[ "$(runtime_value "$runtime" sensorfw_owner)" == "true" ]] ||
         fatal "com.nokia.SensorService has no system-bus owner"
+    for unit in bolide-powerd.service sensorfwd.service; do
+        invocation="$(runtime_value "$runtime" "invocation_$unit")"
+        [[ "$invocation" =~ ^[0-9a-f]{32}$ && "$invocation" != 00000000000000000000000000000000 ]] ||
+            fatal "$unit invocation is missing or invalid"
+    done
     [[ "$(runtime_value "$runtime" snshub_data)" == "present" &&
        "$(runtime_value "$runtime" sns_batch)" == "present" ]] ||
         fatal "Beluga SensorFW MCU transport nodes are missing"
@@ -243,8 +252,8 @@ assert_backend_policy() {
             .sensor == "step_count" and
             .caller == "bolide-powerd-health" and
             .purpose == "daily-hardware-step-counter" and
-            .interval_ms == 300000 and
-            .ttl_ms == 600000 and
+            .interval_ms == 600000 and
+            .ttl_ms == 900000 and
             .acquired_at_ms > 0 and
             .expires_at_ms > .acquired_at_ms)
     ' "$state_dir/$prefix-sensors.json" >/dev/null ||
@@ -261,6 +270,11 @@ assert_backend_policy() {
         .health.workout_active == false and
         .health.hr_sampling_mode == "ten_minute_burst" and
         .health.hr_burst_active == false and
+        .health.hr_cadence_seconds == 600 and
+        .health.hr_wake_alarm_armed == true and
+        .health.hr_wake_alarm_fault == "" and
+        .health.step_recovery_cadence_seconds == 600 and
+        .health.step_recovery_coalesced == true and
         (.health.step_source == "stepcountersensor" or
          .health.step_source == "sensorfw") and
         (.health.last_step_counter |
@@ -275,8 +289,8 @@ assert_backend_policy() {
             .sensor == "step_count" and
             .caller == "bolide-powerd-health" and
             .purpose == "daily-hardware-step-counter" and
-            .interval_ms == 300000 and
-            .ttl_ms == 600000)
+            .interval_ms == 600000 and
+            .ttl_ms == 900000)
     ' "$state_dir/$prefix-state.json" >/dev/null ||
         fatal "GetCurrentState SensorFW/health truth is invalid"
 
@@ -301,7 +315,7 @@ assert_backend_policy() {
         .sampling.heart_rate.mode == "ten_minute_burst" and
         .sampling.heart_rate.interval_minutes == 10 and
         .sampling.step_counter.mode == "profile" and
-        .sampling.step_counter.interval_minutes == 5 and
+        .sampling.step_counter.interval_minutes == 10 and
         .features.dedicated_step_counter == true
     ' "$state_dir/$prefix-week-profile.json" >/dev/null ||
         fatal "Week profile grants a raw sensor or lacks exact health policy"
@@ -331,6 +345,24 @@ snapshot_raw_steps() {
     printf '%s %s\n' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))"
 }
 
+assert_committed_step_count() {
+    local prefix=$1 count=$2 accepted
+    accepted="$(snapshot_step "$state_dir/$prefix-state.json")"
+    ((count == accepted)) ||
+        fatal "$prefix raw SensorFW count $count does not match powerd's count $accepted"
+    jq -e '.health.step_state_dirty == false' \
+        "$state_dir/$prefix-state.json" >/dev/null ||
+        fatal "$prefix powerd step counter is not durably committed"
+}
+
+snapshot_committed_raw_steps() {
+    local prefix=$1 raw count
+    raw="$(snapshot_raw_steps "$state_dir/$prefix-runtime.tsv")"
+    read -r _ count <<<"$raw"
+    assert_committed_step_count "$prefix" "$count"
+    printf '%s\n' "$raw"
+}
+
 snapshot_boot() {
     local boot_id
     boot_id="$(runtime_value "$1" boot_id)"
@@ -345,6 +377,14 @@ snapshot_epoch() {
     [[ "$epoch_ms" =~ ^[0-9]+$ ]] ||
         fatal "runtime epoch_ms is invalid"
     printf '%s\n' "$epoch_ms"
+}
+
+snapshot_uptime_cs() {
+    local uptime
+    uptime="$(runtime_value "$1" uptime)"
+    [[ "$uptime" =~ ^([0-9]{1,14})[.]([0-9]{2})$ ]] ||
+        fatal "runtime uptime is invalid"
+    printf '%s\n' "$((10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]}))"
 }
 
 snapshot_counter() {
@@ -380,19 +420,22 @@ Bounded D-Bus assertions:
   - exactly one lease exists: sensor=step_count,
     caller=bolide-powerd-health,
     purpose=daily-hardware-step-counter.
-  - the lease interval/TTL are exactly 300000/600000 ms.
+  - the lease interval/TTL are exactly 600000/900000 ms.
   - no accelerometer, gyroscope or heart_rate lease exists outside a burst.
   - health step_source identifies stepcountersensor or sensorfw;
     last_step_counter >= 0.
   - HR policy is ten_minute_burst with cadence_seconds=600.
+  - the ten-minute BOOTTIME alarm is armed with no wake-alarm fault.
   - every raw Week-profile sensor is off; the dedicated step counter is on.
 Sysfs assertions:
   - /dev/snshub_data and /dev/sns_batch exist.
   - no accelerometer/gyroscope IIO buffer/enable reads as 1.
 Phase assertions:
-  - preflight: raw SensorFW step counter reports a nonzero event timestamp.
-  - display-off: after 60-900s, applied display_off and same boot.
-    Raw SensorFW timestamp/count and powerd count all advance while walking.
+  - preflight: raw SensorFW step counter reports a nonzero event timestamp
+    and matches a durably committed powerd counter.
+  - display-off: after 60-900s of boot uptime, applied display_off, same boot,
+    same powerd/SensorFW invocations and the same dedicated step lease.
+    Raw SensorFW timestamp and matching committed count advance while walking.
   - post-reboot: after 1-1800s, changed boot and SensorFW ready. A timestamped
     raw step count matches a monotonic powerd observation from the new boot.
   - hr-window: 600-780 seconds, exactly one quality-0 sensorfw HR sample,
@@ -408,7 +451,7 @@ phase_preflight() {
     require_phase_output_absent 00-preflight
     capture_phase 00-preflight
     assert_backend_policy 00-preflight
-    snapshot_raw_steps "$state_dir/00-preflight-runtime.tsv" >/dev/null
+    snapshot_committed_raw_steps 00-preflight >/dev/null
 }
 
 phase_display_off() {
@@ -417,29 +460,37 @@ phase_display_off() {
     capture_phase 10-display-off
     assert_backend_policy 10-display-off
     assert_display_off 10-display-off
-    local elapsed start_boot end_boot start_step end_step
-    local start_raw end_raw start_time end_time start_count end_count
-    elapsed=$(((
-        $(snapshot_epoch "$state_dir/10-display-off-runtime.tsv") -
-        $(snapshot_epoch "$state_dir/00-preflight-runtime.tsv")
-    ) / 1000))
-    ((elapsed >= display_off_min_seconds &&
-      elapsed <= display_off_max_seconds)) ||
-        fatal "display-off elapsed $elapsed is outside 60..900s"
+    local elapsed_cs start_uptime_cs end_uptime_cs start_boot end_boot
+    local start_raw end_raw start_time end_time start_count end_count unit
     start_boot="$(snapshot_boot "$state_dir/00-preflight-runtime.tsv")"
     end_boot="$(snapshot_boot "$state_dir/10-display-off-runtime.tsv")"
     [[ "$end_boot" == "$start_boot" ]] ||
         fatal "boot changed before the reboot phase"
-    start_step="$(snapshot_step "$state_dir/00-preflight-state.json")"
-    end_step="$(snapshot_step "$state_dir/10-display-off-state.json")"
-    ((end_step > start_step)) ||
-        fatal "powerd step counter did not advance while the display was off"
-    start_raw="$(snapshot_raw_steps "$state_dir/00-preflight-runtime.tsv")"
+    start_uptime_cs="$(snapshot_uptime_cs "$state_dir/00-preflight-runtime.tsv")"
+    end_uptime_cs="$(snapshot_uptime_cs "$state_dir/10-display-off-runtime.tsv")"
+    elapsed_cs=$((end_uptime_cs - start_uptime_cs))
+    ((elapsed_cs >= display_off_min_seconds * 100 &&
+      elapsed_cs <= display_off_max_seconds * 100)) ||
+        fatal "display-off elapsed $elapsed_cs centiseconds is outside 60..900s"
+    assert_runtime_backend "$state_dir/00-preflight-runtime.tsv"
+    for unit in bolide-powerd.service sensorfwd.service; do
+        [[ "$(runtime_value "$state_dir/00-preflight-runtime.tsv" "invocation_$unit")" == \
+           "$(runtime_value "$state_dir/10-display-off-runtime.tsv" "invocation_$unit")" ]] ||
+            fatal "$unit restarted during the display-off phase"
+    done
+    local start_lease end_lease
+    start_lease="$(jq -er '.leases[0].lease_id | select(type == "string" and length > 0)' \
+        "$state_dir/00-preflight-sensors.json")" || fatal "missing initial step lease"
+    end_lease="$(jq -er '.leases[0].lease_id | select(type == "string" and length > 0)' \
+        "$state_dir/10-display-off-sensors.json")" || fatal "missing final step lease"
+    [[ "$start_lease" == "$end_lease" ]] || fatal "step lease changed during the display-off phase"
+    start_raw="$(snapshot_committed_raw_steps 00-preflight)"
     end_raw="$(snapshot_raw_steps "$state_dir/10-display-off-runtime.tsv")"
     read -r start_time start_count <<<"$start_raw"
     read -r end_time end_count <<<"$end_raw"
     ((end_time > start_time && end_count > start_count)) ||
         fatal "raw SensorFW step timestamp or count did not advance while the display was off"
+    assert_committed_step_count 10-display-off "$end_count"
 }
 
 phase_post_reboot() {
@@ -449,7 +500,7 @@ phase_post_reboot() {
     assert_backend_policy 20-post-reboot
     assert_display_off 20-post-reboot
     local elapsed before_ms after_ms before_boot after_boot boot_epoch_s boot_ms
-    local before_step after_step observed_ms raw_steps raw_count
+    local before_step after_step observed_ms
     before_ms="$(snapshot_epoch "$state_dir/10-display-off-runtime.tsv")"
     after_ms="$(snapshot_epoch "$state_dir/20-post-reboot-runtime.tsv")"
     elapsed=$(((after_ms - before_ms) / 1000))
@@ -469,10 +520,7 @@ phase_post_reboot() {
     after_step="$(snapshot_step "$state_dir/20-post-reboot-state.json")"
     ((after_step >= before_step)) ||
         fatal "step counter regressed across reboot"
-    raw_steps="$(snapshot_raw_steps "$state_dir/20-post-reboot-runtime.tsv")"
-    read -r _ raw_count <<<"$raw_steps"
-    ((raw_count == after_step)) ||
-        fatal "post-reboot raw counter does not match powerd's observation"
+    snapshot_committed_raw_steps 20-post-reboot >/dev/null
     observed_ms="$(snapshot_counter "$state_dir/20-post-reboot-state.json" \
         last_step_source_ts_ms)"
     # Boot and capture times are both truncated to whole seconds.

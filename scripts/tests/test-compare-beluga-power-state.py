@@ -180,22 +180,38 @@ class PowerAttribution(unittest.TestCase):
             for name, contents in files.items()
         ))
 
-    def compare(self, *, check=True, steps_only=False):
+    def compare(
+        self, *, check=True, steps_only=False, ten_minute_hr=False,
+        engineering_4h=False,
+    ):
         return subprocess.run(
             [sys.executable, str(SCRIPTS / "compare-beluga-power-state.py"),
-             *(["--steps-only"] if steps_only else []), str(self.start), str(self.end)],
+             *(["--steps-only"] if steps_only else
+               ["--steps-ten-minute-hr"] if ten_minute_hr else []),
+             *(["--engineering-4h"] if engineering_4h else []),
+             str(self.start), str(self.end)],
             capture_output=True, text=True, check=check,
         )
 
     def write_steps_window(
         self, drop, *, hours=50, steps_gained=40, after_reconnect=False,
-        hr_enabled=False, sensor_restart=False, start_percent=95, screen_interior=False,
+        step_offset=0,
+        hr_enabled=False, hr_valid=True, sensor_restart=False, start_percent=95,
+        user_restart=False, shell_restart=False,
+        screen_interior=False,
         wifi_enabled=False, other_lease=False, raw_missing=False, raw_stale=False,
         raw_mismatch=False, runtime_missing=False, runtime_changed=False,
         runtime_duplicate=False, optional_active=False, missing_consumer=False,
         unobserved_subsystems=False, unexpected_pil_state=False, optional_demand=False,
+        dirty_step_boundary=None, step_recovery_cadence=600,
+        step_recovery_coalesced=None, hr_wake_alarm_armed=None,
+        hr_wake_alarm_fault="", extra_boundary_actions=False,
     ):
         duration = hours * 3600 + 42
+        if step_recovery_coalesced is None:
+            step_recovery_coalesced = hr_enabled
+        if hr_wake_alarm_armed is None:
+            hr_wake_alarm_armed = hr_enabled
         optional_consumers = {
             unit: "inactive" for unit in (
                 "bolide-subsystem@wifi.service", "bolide-subsystem@bluetooth.service",
@@ -227,12 +243,23 @@ class PowerAttribution(unittest.TestCase):
         for end, directory in ((False, self.start), (True, self.end)):
             self.write_capture(
                 directory, duration=duration, end=end,
-                history=[
-                    history_row(30, start_percent, screen=True),
-                    history_row(1800, start_percent, screen=screen_interior),
-                    history_row(duration - 12, start_percent - drop, screen=True),
-                    history_row(duration, 100, connected=True),
-                ] if end else None,
+                history=(
+                    [
+                        history_row(30, start_percent, screen=True),
+                        history_row(1800, start_percent, screen=screen_interior),
+                        history_row(duration - 12, start_percent - drop, screen=True),
+                        history_row(duration, 100, connected=True),
+                    ] if not extra_boundary_actions else [
+                        history_row(30, start_percent, screen=True),
+                        history_row(1800, start_percent, screen=screen_interior),
+                        history_row(duration - 42, start_percent - drop),
+                        history_row(
+                            duration - 30, start_percent - drop, connected=True),
+                        history_row(
+                            duration - 20, start_percent - drop, screen=True),
+                        history_row(duration, 100, connected=True),
+                    ]
+                ) if end else None,
                 powerd_fields={
                     "GetDisplayState": dbus({
                         "display_on": False, "state_status": "applied", "blank_policy": "profile",
@@ -253,7 +280,12 @@ class PowerAttribution(unittest.TestCase):
                     }),
                     "GetHealthSettings": dbus({
                         "enabled": True, "steps": {"enabled": True},
-                        "heart_rate": {"enabled": hr_enabled}, "hrv": {"enabled": False},
+                        "heart_rate": {
+                            "enabled": hr_enabled,
+                            "sampling_mode": "ten_minute_burst" if hr_enabled else "profile",
+                            "cadence_seconds": 600 if hr_enabled else 0,
+                        },
+                        "hrv": {"enabled": False},
                         "spo2": {"enabled": False},
                     }),
                     "GetSensorDiagnostics": dbus({
@@ -263,7 +295,10 @@ class PowerAttribution(unittest.TestCase):
                              "caller": "bolide-powerd-health", "lease_id": "step-lease"},
                             *([{"sensor": "heart_rate"}] if other_lease else []),
                         ],
-                        "applied": {"step_count": {"state_verified": True, "applied_interval_ms": 300000}},
+                        "applied": {"step_count": {
+                            "state_verified": True,
+                            "applied_interval_ms": step_recovery_cadence * 1000,
+                        }},
                         "pending_sensor_states": [],
                         "subsystems": {
                             "initialized": True, "transitioning": False,
@@ -272,9 +307,25 @@ class PowerAttribution(unittest.TestCase):
                         },
                         "health": {
                             "running": True, "workout_active": False, "hr_burst_active": False,
-                            "hr_misses": 1, "last_hr_source_ts_ms": 0,
+                            "hr_misses": 1 + (int(end) if hr_enabled else 0),
+                            "hr_cadence_seconds": 600 if hr_enabled else 0,
+                            "hr_wake_alarm_armed": hr_wake_alarm_armed,
+                            "hr_wake_alarm_fault": hr_wake_alarm_fault,
+                            "last_hr_source_ts_ms": (
+                                (EPOCH + duration - 60) * 1000
+                                if end and hr_enabled and hr_valid
+                                else (EPOCH - 60) * 1000
+                                if hr_enabled else 0
+                            ),
+                            "step_state_dirty": dirty_step_boundary == ("end" if end else "start"),
                             "step_source": "sensorfw", "step_fault": "", "step_lease_id": "step-lease",
-                            "last_step_counter": 100 + (steps_gained if end else 0),
+                            "step_recovery_cadence_seconds": step_recovery_cadence,
+                            "step_recovery_coalesced": step_recovery_coalesced,
+                            "last_step_counter": 100 + step_offset + (
+                                steps_gained if end else 0),
+                            "last_hardware_step_counter": 100 + (
+                                steps_gained if end else 0),
+                            "step_counter_offset": step_offset,
                             "last_step_source_ts_ms": (EPOCH + (
                                 duration + (2 if after_reconnect else -10) if end else -2
                             )) * 1000,
@@ -283,6 +334,8 @@ class PowerAttribution(unittest.TestCase):
                     "sensor-service-invocations": "\n".join((
                         "bolide-powerd.service " + "a" * 32,
                         "sensorfwd.service " + ("c" if end and sensor_restart else "b") * 32,
+                        "user@1000.service " + ("f" if end and user_restart else "d") * 32,
+                        "user:bolide-shell.service " + ("f" if end and shell_restart else "e") * 32,
                     )),
                     "optional-consumers": "\n".join(f"{key}\t{value}" for key, value in optional_consumers.items()),
                     "runtime-payload-sha256": "\n".join(
@@ -291,6 +344,8 @@ class PowerAttribution(unittest.TestCase):
                             "/usr/bin/bolide-powerd", "/usr/bin/bolide-shell",
                             "/usr/lib/libbolide-fitness.so.1.0.0", "/usr/libexec/bolide-subsystemctl",
                             "/usr/sbin/mce", "/usr/sbin/sensorfwd",
+                            "/usr/lib/sensord-qt5/libstepcountersensor-qt5.so",
+                            "/usr/lib/sensord-qt5/libhybrisstepcounteradaptor-qt5.so",
                             "/usr/sbin/sensorfwd" if end and runtime_duplicate
                             else "/usr/lib/libhybrissensorfw-qt5.so.1.0.0",
                         )) if not (end and runtime_missing and index == 0)
@@ -317,6 +372,203 @@ class PowerAttribution(unittest.TestCase):
                 self.assertTrue(result["installed_runtime_matches"])
                 self.assertEqual(result["gauge_resolution_only_pp_per_hour"], bounds)
                 self.assertEqual(report["measurement"], "boundary_diagnostics_not_endurance_proof")
+
+    def test_native_boundary_preserves_lifecycle_veto_and_gauge_evidence(self):
+        observer = {"state": "listening", "supplies": {"battery": {"events": 7}}}
+        self.write_capture(self.end, end=True, powerd_fields={
+            "GetCurrentState": dbus({
+                "battery": {"charger_observer": observer},
+                "user_lifecycle": {
+                    "mode": "week", "applied": "off", "week_safe": False,
+                    "leases_clear": False, "lease_veto": "alarm",
+                    "demands": {"alarm": True},
+                },
+            }),
+            "GetBatteryHealth": dbus({"current_now_ma": -23, "confidence": "low"}),
+        })
+        report = json.loads(self.compare().stdout)
+        end = report["powerd"]["end"]
+        self.assertEqual(end["charger_observer"], observer)
+        self.assertEqual(end["user_lifecycle"]["lease_veto"], "alarm")
+        self.assertFalse(end["user_lifecycle"]["week_safe"])
+        self.assertEqual(end["battery_health"]["current_now_ma"], -23)
+        self.assertEqual(report["powerd"]["start"]["user_lifecycle"], {})
+        self.assertIsNone(report["powerd"]["start"]["battery_health"])
+        self.assertEqual(report["measurement"], "boundary_diagnostics_not_endurance_proof")
+
+    def test_native_boundary_rejects_malformed_lifecycle_evidence(self):
+        self.write_capture(self.end, end=True, powerd_fields={
+            "GetCurrentState": dbus({"user_lifecycle": "off"}),
+        })
+        result = self.compare(check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("invalid powerd diagnostic object: user_lifecycle", result.stderr)
+
+    def test_steps_with_ten_minute_hr_preserves_real_workload(self):
+        self.write_steps_window(4, hr_enabled=True, hr_valid=True)
+        report = json.loads(self.compare(ten_minute_hr=True).stdout)
+        result = report["steps_ten_minute_hr_candidate"]
+        self.assertEqual(result["status"], "incomplete_evidence")
+        self.assertEqual(result["battery_only_status"], "within_target_for_this_window")
+        self.assertTrue(any("90-95% 10-minute HR validity" in issue
+                            for issue in result["issues"]))
+        self.assertEqual(result["hr_sampling_mode"], "ten_minute_burst")
+        self.assertTrue(result["fresh_hr_sample_observed"])
+        self.assertFalse(result["hr_valid_rate_qualified"])
+
+    def test_battery_window_rejects_warm_user_or_shell_replacement(self):
+        for restart in ("user_restart", "shell_restart"):
+            with self.subTest(restart=restart):
+                self.write_steps_window(4, **{restart: True})
+                result = json.loads(self.compare(steps_only=True).stdout)["steps_only_candidate"]
+                self.assertEqual(result["status"], "incomplete_evidence")
+                self.assertTrue(any("invocation" in issue for issue in result["issues"]))
+
+    def test_steps_window_accepts_cumulative_hardware_offset(self):
+        self.write_steps_window(4, step_offset=1898)
+        report = json.loads(self.compare(steps_only=True).stdout)
+        result = report["steps_only_candidate"]
+        self.assertEqual(result["issues"], [])
+        self.assertEqual(result["hardware_counter_delta"], 40)
+        self.assertEqual(result["status"], "within_target_for_this_window")
+
+        hr_preflight = [
+            sys.executable, str(SCRIPTS / "compare-beluga-power-state.py"),
+            "--steps-only-preflight", str(self.start),
+        ]
+        ready = subprocess.run(hr_preflight, capture_output=True, check=True)
+        evidence = json.loads(ready.stdout)
+        self.assertEqual(evidence["hardware_step_counter"], 1998)
+        self.assertEqual(evidence["raw_hardware_step_counter"], 100)
+        self.assertEqual(evidence["step_counter_offset"], 1898)
+
+    def test_steps_with_ten_minute_hr_rejects_miss_only_window(self):
+        self.write_steps_window(4, hr_enabled=True, hr_valid=False)
+        report = json.loads(self.compare(ten_minute_hr=True).stdout)
+        result = report["steps_ten_minute_hr_candidate"]
+        self.assertEqual(result["status"], "incomplete_evidence")
+        self.assertTrue(any("no accepted fresh 10-minute HR sample" in issue
+                            for issue in result["issues"]))
+        self.assertFalse(result["fresh_hr_sample_observed"])
+
+    def test_steps_with_ten_minute_hr_requires_coalesced_recovery(self):
+        for cadence, coalesced, expected_issue in (
+            (300, True, "step recovery cadence is not the required 600 seconds"),
+            (600, False, "step recovery is not coalesced with the HR wake"),
+        ):
+            with self.subTest(cadence=cadence, coalesced=coalesced):
+                self.write_steps_window(
+                    4, hr_enabled=True, hr_valid=True,
+                    step_recovery_cadence=cadence,
+                    step_recovery_coalesced=coalesced,
+                )
+                result = json.loads(self.compare(
+                    ten_minute_hr=True
+                ).stdout)["steps_ten_minute_hr_candidate"]
+                self.assertEqual(result["status"], "incomplete_evidence")
+                self.assertTrue(any(expected_issue in issue
+                                    for issue in result["issues"]))
+
+    def test_steps_with_ten_minute_hr_requires_suspend_alarm(self):
+        for armed, fault in ((False, ""), (True, "wake_alarm_unavailable")):
+            with self.subTest(armed=armed, fault=fault):
+                self.write_steps_window(
+                    4, hr_enabled=True, hr_valid=True,
+                    hr_wake_alarm_armed=armed,
+                    hr_wake_alarm_fault=fault,
+                )
+                result = json.loads(self.compare(
+                    ten_minute_hr=True
+                ).stdout)["steps_ten_minute_hr_candidate"]
+                self.assertTrue(any(
+                    "suspend-aware wake alarm" in issue
+                    for issue in result["issues"]))
+
+    def test_steps_with_ten_minute_hr_supports_four_hour_estimate(self):
+        self.write_steps_window(
+            4, hours=4, hr_enabled=True, hr_valid=True)
+        result = json.loads(self.compare(
+            ten_minute_hr=True, engineering_4h=True
+        ).stdout)["steps_ten_minute_hr_candidate"]
+        self.assertEqual(result["status"], "engineering_estimate_only")
+        self.assertTrue(result["engineering_4h"])
+        self.assertIn("battery_only_status", result)
+        self.assertTrue(any("90-95% 10-minute HR validity" in issue
+                            for issue in result["issues"]))
+
+    def test_detached_manifest_uses_retained_start_without_watch_read(self):
+        self.write_steps_window(
+            4, hours=4, hr_enabled=True, hr_valid=True)
+        manifest = self.root / "detached-start.txt"
+        manifest.write_text("\n".join((
+            f"boot_id={BOOT_ID}",
+            "source_battery_percent=95",
+            "source_device_uptime_seconds=1000",
+            "raw_sensorfw_step_timestamp=0",
+            "raw_sensorfw_step_count=0",
+            "committed_step_baseline=100",
+            f"powerd_payload_sha256={'a' * 64}",
+            f"step_plugin_payload_sha256={'a' * 64}",
+        )))
+        report = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS / "compare-beluga-detached-start.py"),
+                str(manifest), str(self.end),
+            ],
+            capture_output=True, text=True, check=True,
+        )
+        result = json.loads(report.stdout)
+        self.assertEqual(result["status"], "engineering_estimate_only")
+        self.assertEqual(result["issues"], [])
+        self.assertEqual(result["battery_only_status"], "estimate_ready")
+        self.assertFalse(result["step_continuity_qualified"])
+        self.assertFalse(result["hr_valid_rate_qualified"])
+
+    def test_detached_manifest_reports_extra_boundary_as_diagnostic_only(self):
+        self.write_steps_window(
+            4, hours=4, hr_enabled=True, hr_valid=True,
+            extra_boundary_actions=True)
+        manifest = self.root / "detached-multiple-boundary.txt"
+        manifest.write_text("\n".join((
+            f"boot_id={BOOT_ID}",
+            "source_battery_percent=95",
+            "source_device_uptime_seconds=1000",
+            "raw_sensorfw_step_timestamp=0",
+            "raw_sensorfw_step_count=0",
+            "committed_step_baseline=100",
+            f"powerd_payload_sha256={'a' * 64}",
+            f"step_plugin_payload_sha256={'a' * 64}",
+        )))
+        report = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS / "compare-beluga-detached-start.py"),
+                str(manifest), str(self.end),
+            ],
+            capture_output=True, text=True, check=True,
+        )
+        result = json.loads(report.stdout)
+        self.assertEqual(
+            result["status"], "diagnostic_estimate_only_nonqualifying")
+        self.assertFalse(result["protocol"]["valid"])
+        self.assertFalse(result["acceptance"])
+        self.assertEqual(result["protocol"]["detached_period_count"], 2)
+        self.assertIn(
+            "prescribed end sequence is invalid",
+            " ".join(result["issues"]))
+        self.assertEqual(
+            result["battery_only_status"], "diagnostic_estimate_ready")
+        self.assertIn(
+            "linear_extrapolated_pp_per_hour_nonproof", result)
+        self.assertEqual(len(result["gauge_resolution_only_pp_per_hour"]), 2)
+        self.assertEqual(
+            result["apss"]["status"],
+            "end_snapshot_only_no_retained_start_delta")
+        self.assertIsNone(result["apss"]["xo_off_percent"])
+        self.assertEqual(
+            result["suspend"]["status"],
+            "end_snapshot_only_no_retained_start_delta")
 
     def test_steps_only_requires_real_matching_low_power_window(self):
         for kwargs, expected_issue in (
@@ -367,6 +619,28 @@ class PowerAttribution(unittest.TestCase):
         result = json.loads(invalid.stdout)
         self.assertEqual(result["status"], "not_ready")
         self.assertIn("steps-only health settings are not verified", result["issues"])
+
+        self.write_steps_window(3, hr_enabled=True, hr_valid=True)
+        hr_preflight = [
+            sys.executable, str(SCRIPTS / "compare-beluga-power-state.py"),
+            "--steps-ten-minute-hr-preflight", str(self.start),
+        ]
+        ready = subprocess.run(hr_preflight, capture_output=True, check=True)
+        self.assertEqual(json.loads(ready.stdout)["status"], "ready_at_capture")
+
+    def test_steps_only_rejects_uncommitted_counter_at_both_boundaries(self):
+        preflight = [sys.executable, str(SCRIPTS / "compare-beluga-power-state.py"),
+                     "--steps-only-preflight", str(self.start)]
+        self.write_steps_window(3, dirty_step_boundary="start")
+        result = subprocess.run(preflight, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("powerd step counter is not durably committed",
+                      json.loads(result.stdout)["issues"])
+
+        self.write_steps_window(3, dirty_step_boundary="end")
+        result = json.loads(self.compare(steps_only=True).stdout)["steps_only_candidate"]
+        self.assertEqual(result["status"], "incomplete_evidence")
+        self.assertIn("end: powerd step counter is not durably committed", result["issues"])
 
     def test_attribution_uses_same_boot_and_unplugged_endpoints(self):
         report = json.loads(self.compare().stdout)
@@ -470,7 +744,24 @@ class PowerAttribution(unittest.TestCase):
         )
         attribution = json.loads(self.compare().stdout)["suspend_attribution"]
         self.assertEqual(attribution["status"], "attributed_interval")
-        self.assertEqual(attribution["pinned"], fixture["pinned"])
+
+    def test_connected_usb_ebusy_freeze_is_not_a_detached_lpm_candidate(self):
+        pinned = dict(SUSPEND_ATTRIBUTION_FIXTURES["positive"]["pinned"])
+        pinned["last_failed_errno"] = -16
+        pinned["last_failed_step"] = "freeze"
+        self.write_capture(
+            self.start, suspend_fail=3, pinned=pinned, history=None)
+        self.write_capture(
+            self.end, end=True, suspend_fail=4, pinned=pinned, history=None)
+
+        report = json.loads(self.compare().stdout)
+        attribution = report["suspend_attribution"]
+        self.assertEqual(attribution["status"], "connected_usb_ebusy_freeze")
+        self.assertIn("active configured USB", attribution["reason"])
+        self.assertTrue(attribution["pinned_complete"])
+        self.assertFalse(attribution["next_kernel_candidate"]["eligible"])
+        self.assertIsNone(attribution["next_kernel_candidate"]["target"])
+        self.assertEqual(attribution["pinned"], pinned)
 
     def test_suspend_attribution_needs_detached_evidence_for_kernel_candidate(self):
         fixture = SUSPEND_ATTRIBUTION_FIXTURES["positive"]

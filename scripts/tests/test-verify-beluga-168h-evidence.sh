@@ -80,8 +80,8 @@ EOF
         printf 'metric\tcompositor_interface\ttrue\n'
         printf 'metric\trmt_storage\tstopped\n'
         printf 'metric\tpath_after_count\t0\n'
-        printf 'metric\tpolicy_after\tdbus.service systemd-logind.service mce.service bolide-powerd.service\n'
-        printf 'metric\tpowerd_after\tdbus.service mce.service bolide-user-lifecycle-init.service\n'
+        printf 'metric\tpolicy_after\tdbus.service systemd-logind.service bolide-powerd.service\n'
+        printf 'metric\tpowerd_after\tdbus.service\n'
         printf 'metric\taudio_module_count\t0\n'
         printf 'metric\taudio_loader_count\t0\n'
         printf 'metric\twlan_module_count\t0\n'
@@ -119,12 +119,18 @@ EOF
             printf 'unit\t%s\tAfter\t\n' "$unit"
         }
         for unit in \
-            mce.service dsme.service android-init.service usb-moded.service \
+            dsme.service android-init.service usb-moded.service \
             android-tools-adbd.service bolide-powerd.service \
             suspend-helper.service bolide-user-lifecycle-init.service \
             bolide-user-warm.service; do
             emit_unit "$unit" active running
         done
+        printf 'unit\tmce.service\tLoadState\tmasked\n'
+        printf 'unit\tmce.service\tUnitFileState\tmasked\n'
+        printf 'unit\tmce.service\tActiveState\tinactive\n'
+        printf 'unit\tmce.service\tSubState\tdead\n'
+        printf 'unit\tmce.service\tFragmentPath\t/etc/systemd/system/mce.service\n'
+        printf 'unit\tmce.service\tAfter\t\n'
         emit_unit bolide-user-policy.path active waiting
         emit_unit user@1000.service active running
         emit_unit bolide-user-policy.service inactive dead
@@ -152,7 +158,7 @@ EOF
             modem-pil-offline-collapse-verified
         emit_state touch inactive consumers-stopped-hardware-stopped
         emit_state hardware-touch inactive stopped
-        emit_state suspend active autosleep-mce-compositor-ready
+        emit_state suspend active autosleep-native-powerd-compositor-ready
     } >"$directory/10-runtime.tsv"
 
     jq -n \
@@ -180,6 +186,11 @@ EOF
             running:true, workout_active:false,
             hr_sampling_mode:"ten_minute_burst",
             hr_burst_active:false,
+            hr_cadence_seconds:600,
+            hr_wake_alarm_armed:true,
+            hr_wake_alarm_fault:"",
+            step_recovery_cadence_seconds:600,
+            step_recovery_coalesced:true,
             hr_misses:$misses,
             hr_duplicates_rejected:$duplicates,
             last_step_counter:$steps,
@@ -192,8 +203,8 @@ EOF
               lease_id:"daily-step", sensor:"step_count",
               caller:"bolide-powerd-health",
               purpose:"daily-hardware-step-counter",
-              interval_ms:300000, ttl_ms:600000,
-              acquired_at_ms:($expiry-600000), expires_at_ms:$expiry
+              interval_ms:600000, ttl_ms:900000,
+              acquired_at_ms:($expiry-900000), expires_at_ms:$expiry
             }]
           },
           subsystems:{
@@ -238,10 +249,13 @@ EOF
     cat >"$directory/12-mce-display.txt" <<'EOF'
 owner
 method return
-   boolean true
+   string ":1.77"
+powerd-owner
+method return
+   string ":1.77"
 display
 method return
-   string "display_off"
+   string "off"
 EOF
     cat >"$directory/assertions.txt" <<'EOF'
 PASS boot_id exact
@@ -249,7 +263,7 @@ PASS required units loaded/active and optional units not active
 PASS WCNSS/audio/modem terminal truth matches raw PIL state
 PASS touch inactive with exact cyttsp driver/gesture
 PASS suspend active and autosleep mem
-PASS MCE owner/display query succeeds with no mce_mux lock
+PASS MCE unit is masked while the compatibility name is powerd-owned and off
 PASS on-watch battery percentage is available and charging is false
 PASS lifecycle Week display/input off with warm user residency and path ordering
 PASS audio modules=0, wlan modules=0, loader=0-or-missing

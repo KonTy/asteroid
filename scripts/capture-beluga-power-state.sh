@@ -190,6 +190,8 @@ read_powerd() {
 }
 read_powerd GetActiveProfile
 read_powerd GetDisplayState
+read_powerd GetCurrentState
+read_powerd GetBatteryHealth
 read_powerd GetHealthSettings
 read_powerd GetSensorDiagnostics
 read_powerd GetProfile s week
@@ -198,15 +200,25 @@ busctl --system --auto-start=no --timeout="${NODE_READ_TIMEOUT}s" call \
     com.nokia.SensorService /SensorManager/stepcountersensor \
     local.StepCounterSensor steps 2>/dev/null || printf "UNAVAILABLE\n"
 printf "=== sensor-service-invocations ===\n"
-for unit in bolide-powerd.service sensorfwd.service; do
+for unit in bolide-powerd.service sensorfwd.service user@1000.service; do
     printf "%s " "$unit"
     systemctl --no-pager show "$unit" --property=InvocationID --value 2>/dev/null ||
         printf "UNAVAILABLE\n"
 done
+printf "user:bolide-shell.service "
+systemctl --machine=ceres@.host --user --no-pager \
+    show bolide-shell.service --property=InvocationID --value 2>/dev/null ||
+    printf "UNAVAILABLE\n"
 printf "=== runtime-payload-sha256 ===\n"
 for path in /usr/bin/bolide-powerd /usr/bin/bolide-shell \
     /usr/lib/libbolide-fitness.so.1.0.0 /usr/libexec/bolide-subsystemctl \
     /usr/sbin/mce /usr/sbin/sensorfwd /usr/lib/libhybrissensorfw-qt5.so.1.0.0; do
+    sha256sum -- "$path" 2>/dev/null || printf "UNAVAILABLE %s\n" "$path"
+done
+for path in /usr/lib/sensord-qt5/libstepcountersensor-qt5.so \
+    /usr/lib/sensord-qt5/libhybrisstepcounteradaptor-qt5.so \
+    /usr/lib/sensord-qt5/libhrmsensor-qt5.so \
+    /usr/lib/sensord-qt5/libhybrishrmadaptor-qt5.so; do
     sha256sum -- "$path" 2>/dev/null || printf "UNAVAILABLE %s\n" "$path"
 done
 printf "=== optional-consumers ===\n"
@@ -264,6 +276,18 @@ getprop ro.build.fingerprint
         add_capture "02-mce-display" '
 systemctl --no-pager show mce.service \
     -p LoadState -p ActiveState -p SubState -p UnitFileState
+printf "=== power-service-owners ===\n"
+for name in org.bolideos.powerd com.nokia.mce org.nemomobile.compositor; do
+    printf "%s " "$name"
+    busctl --system --auto-start=no --timeout="${NODE_READ_TIMEOUT}s" call \
+        org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus GetNameOwner s "$name" 2>/dev/null ||
+        printf "UNAVAILABLE\n"
+done
+printf "=== native-suspend-service-state ===\n"
+systemctl --no-pager show bolide-powerd.service \
+    bolide-suspend-init.service suspend-helper.service \
+    -p Id -p LoadState -p ActiveState -p SubState -p InvocationID -p NRestarts
 busctl --system --auto-start=no --timeout="${NODE_READ_TIMEOUT}s" call \
     com.nokia.mce /com/nokia/mce/request \
     com.nokia.mce.request get_display_status 2>/dev/null ||
@@ -274,8 +298,9 @@ busctl --system --auto-start=no --timeout="${NODE_READ_TIMEOUT}s" call \
 read_node /var/lib/mce/builtin-gconf.values
 systemctl --no-pager show mce.service \
     -p LoadState -p ActiveState -p SubState -p UnitFileState
-dbus-send --system --print-reply --dest=com.nokia.mce \
-    /com/nokia/mce/request com.nokia.mce.request.get_display_status \
+busctl --system --auto-start=no --timeout="${NODE_READ_TIMEOUT}s" call \
+    com.nokia.mce /com/nokia/mce/request \
+    com.nokia.mce.request get_display_status \
     2>/dev/null || printf "MISSING D-Bus com.nokia.mce display status\n"
 '
     fi
@@ -417,6 +442,9 @@ if [ "$ATTRIBUTION" -eq 0 ]; then
     read_node /sys/power/wakeup_count
 fi
 for p in \
+    /sys/power/autosleep \
+    /sys/power/state \
+    /sys/power/wake_lock \
     /sys/kernel/debug/wakeup_sources \
     /sys/power/suspend_stats/success \
     /sys/power/suspend_stats/fail \

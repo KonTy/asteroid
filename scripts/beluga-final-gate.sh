@@ -96,15 +96,16 @@ print_gate_plan() {
 24. bitbake linux-beluga -c compile -f
 25. bitbake asteroid-image -c clean
 26. bitbake asteroid-image
-27. ./scripts/verify-beluga-artifacts.sh [--qualification] with the source fence
-28. ./scripts/export-beluga-data-adb.sh --adb-serial 231aef53 --archive NEW_FILE --execute
-29. verify-beluga-data-archive.sh on NEW_FILE
-30. enforce NEW_FILE age, then transition 231aef53 from verified ADB to Fastboot
-31. ./scripts/flash-beluga-data-safe.sh --serial 231aef53 --archive NEW_FILE \
+27. ./scripts/publish-beluga-current-artifacts.sh
+28. ./scripts/verify-beluga-artifacts.sh [--qualification] with the source fence
+29. ./scripts/export-beluga-data-adb.sh --adb-serial 231aef53 --archive NEW_FILE --execute
+30. verify-beluga-data-archive.sh on NEW_FILE
+31. enforce NEW_FILE age, then transition 231aef53 from verified ADB to Fastboot
+32. ./scripts/flash-beluga-data-safe.sh --serial 231aef53 --archive NEW_FILE \
     --source-fence FENCE [--intermediate]
-32. transition 231aef53 from verified Fastboot back to ADB
-33. manifest-beluga-source-fence.sh --output AFTER
-34. cmp BEFORE AFTER and persist build/final-gate-evidence/
+33. transition 231aef53 from verified Fastboot back to ADB
+34. manifest-beluga-source-fence.sh --output AFTER
+35. cmp BEFORE AFTER and persist build/final-gate-evidence/
 EOF
     printf '\nTrigger command:\n  ./scripts/beluga-final-gate.sh SOURCE_FROZEN \\\n'
     printf '    --serial %q --archive %q\n' "$plan_serial" "$plan_archive"
@@ -283,6 +284,7 @@ run_logged run_bitbake linux-beluga -c compile -f
 
 run_logged run_bitbake asteroid-image -c clean
 run_logged run_bitbake asteroid-image
+run_logged "$script_dir/publish-beluga-current-artifacts.sh"
 
 if ((intermediate)); then
     run_logged "$script_dir/verify-beluga-artifacts.sh" \

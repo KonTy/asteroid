@@ -343,6 +343,7 @@ assert_writers_quiesced
 data_tar="$tmpdir/data.tar"
 adb_device exec-out tar --numeric-owner --no-recursion \
     -C / -cf - -T "$remote_members_path" >"$data_tar"
+assert_writers_quiesced
 cleanup_remote_temps
 
 archive_tmp="$tmpdir/archive.tar"

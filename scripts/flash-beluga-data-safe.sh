@@ -12,6 +12,7 @@ boot="$deploy_dir/zImage-dtb-beluga.fastboot"
 initramfs=""
 kernel_config=""
 source_fence=""
+deploy_dir_arg=""
 execute=0
 intermediate=0
 fastboot_bin="${FASTBOOT_BIN:-fastboot}"
@@ -39,6 +40,8 @@ Options:
   --initramfs FILE      Deployed initramfs matching the boot image
   --kernel-config FILE  Effective packaged kernel config
   --source-fence FILE   Paired deterministic source-fence manifest
+  --deploy-dir DIR      Alternate DEPLOY_DIR_IMAGE holding the stable rootfs link;
+                        forwarded to the artifact verifier (default: canonical)
   --intermediate        Use intermediate artifact policy instead of qualification
   --execute             Perform the two allowlisted fastboot flash commands
   -h, --help            Show this help
@@ -117,7 +120,7 @@ assert_hash_unchanged() {
 parse_args() {
     while (($#)); do
         case "$1" in
-            --serial|--archive|--rootfs|--boot|--initramfs|--kernel-config|--source-fence)
+            --serial|--archive|--rootfs|--boot|--initramfs|--kernel-config|--source-fence|--deploy-dir)
                 (($# >= 2)) || fatal "$1 requires a value"
                 case "$1" in
                     --serial) serial=$2 ;;
@@ -127,6 +130,7 @@ parse_args() {
                     --initramfs) initramfs=$2 ;;
                     --kernel-config) kernel_config=$2 ;;
                     --source-fence) source_fence=$2 ;;
+                    --deploy-dir) deploy_dir_arg=$2 ;;
                 esac
                 shift 2
                 ;;
@@ -191,6 +195,10 @@ if [[ -n "$initramfs" ]]; then
 fi
 if [[ -n "$kernel_config" ]]; then
     verifier_args+=(--kernel-config "$kernel_config")
+fi
+if [[ -n "$deploy_dir_arg" ]]; then
+    [[ -d "$deploy_dir_arg" ]] || fatal "deploy directory is missing: $deploy_dir_arg"
+    verifier_args+=(--deploy-dir "$(cd -- "$deploy_dir_arg" && pwd -P)")
 fi
 verifier_args+=(--source-fence "$source_fence")
 

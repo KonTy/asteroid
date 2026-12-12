@@ -93,18 +93,21 @@ case "$remote" in
             printf '00000000-0000-4000-8000-000000000123\n'
         fi
         ;;
-    *"NameHasOwner string:com.nokia.mce"*)
+    *"GetNameOwner string:com.nokia.mce"*)
         if [[ "${FINAL_FAULT:-}" == "mce-owner" ]]; then
-            printf 'method return\n   boolean false\n'
+            printf 'method return\n   string ":1.999"\n'
         else
-            printf 'method return\n   boolean true\n'
+            printf 'method return\n   string ":1.77"\n'
         fi
+        ;;
+    *"GetNameOwner string:org.bolideos.powerd"*)
+        printf 'method return\n   string ":1.77"\n'
         ;;
     *"com.nokia.mce.request.get_display_status"*)
         if [[ "${FINAL_FAULT:-}" == "mce-display" ]]; then
-            printf 'method return\n   string \"display_on\"\n'
+            printf 'method return\n   string \"on\"\n'
         else
-            printf 'method return\n   string \"display_off\"\n'
+            printf 'method return\n   string \"off\"\n'
         fi
         ;;
     *"ProfileManager.GetCurrentState"*)
@@ -191,7 +194,6 @@ case "$remote" in
         [[ "${FINAL_FAULT:-}" != "composite-read-fail" ]] ||
             exit 95
         active_units='
-            mce.service
             dsme.service
             android-init.service
             usb-moded.service
@@ -230,9 +232,16 @@ case "$remote" in
                 file_state=enabled
             }
             [[ "$unit" != "bolide-user-policy.service" ]] ||
-                after="dbus.service systemd-logind.service mce.service bolide-powerd.service"
+                after="dbus.service systemd-logind.service bolide-powerd.service"
             [[ "$unit" != "bolide-powerd.service" ]] ||
-                after="dbus.service mce.service bolide-user-lifecycle-init.service"
+                after="dbus.service"
+            if [[ "$unit" == "mce.service" ]]; then
+                load=masked
+                file_state=masked
+                active=inactive
+                sub=dead
+                fragment=/etc/systemd/system/mce.service
+            fi
             printf 'unit\t%s\tLoadState\t%s\n' "$unit" "$load"
             printf 'unit\t%s\tUnitFileState\t%s\n' "$unit" "$file_state"
             printf 'unit\t%s\tActiveState\t%s\n' "$unit" "$active"
@@ -279,7 +288,7 @@ case "$remote" in
             modem-state-not-offline:OFFLINING
         emit_state touch inactive consumers-stopped-hardware-stopped
         emit_state hardware-touch inactive stopped
-        emit_state suspend active autosleep-mce-compositor-ready
+        emit_state suspend active autosleep-native-powerd-compositor-ready
 
         wake_count=0
         module_count=0
@@ -328,9 +337,9 @@ case "$remote" in
         emit_metric rmt_storage stopped
         emit_metric path_after_count "$path_after"
         emit_metric policy_after \
-            "dbus.service systemd-logind.service mce.service bolide-powerd.service"
+            "dbus.service systemd-logind.service bolide-powerd.service"
         emit_metric powerd_after \
-            "dbus.service mce.service bolide-user-lifecycle-init.service"
+            "dbus.service"
         emit_metric audio_module_count "$module_count"
         emit_metric audio_loader_count 0
         emit_metric wlan_module_count 0

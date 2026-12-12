@@ -1,0 +1,15 @@
+# Install with: sync-beluga-time.sh --install
+[Unit]
+Description=Keep the Beluga watch clock in sync over USB ADB
+
+[Service]
+Environment=ADB_BIN=@ADB@
+ExecStart=%h/.local/bin/sync-beluga-time.sh --watch
+Restart=on-failure
+RestartSec=30
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

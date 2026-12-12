@@ -22,3 +22,5 @@ podman run --rm --name bolideos-beluga-build \
     -v "$source_dir:$source_dir" -w "$asteroid_dir" "$image" \
     bash -c 'source src/oe-core/oe-init-build-env build >/dev/null && bitbake asteroid-image' \
     2>&1 | tee "$asteroid_dir/build/build-beluga.log"
+
+"$asteroid_dir/scripts/publish-beluga-current-artifacts.sh"

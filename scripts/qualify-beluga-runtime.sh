@@ -497,23 +497,14 @@ display_state_json() {
     dbus_interface_json "$display_interface" GetDisplayState
 }
 
-mce_display_on() {
-    adb_read \
-        'dbus-send --system --print-reply --reply-timeout=3000 --dest=com.nokia.mce /com/nokia/mce/request com.nokia.mce.request.get_display_status 2>/dev/null' |
-        grep -q 'string "on"'
-}
-
 display_verified_on() {
     local state
-    if ((display_contract_available)); then
-        state="$(display_state_json)" || return 1
-        jq -e '
-            .state_status == "applied" and
-            ((.display_on == true) or (.display.on == true))
-        ' <<<"$state" >/dev/null
-    else
-        mce_display_on
-    fi
+    ((display_contract_available)) || return 1
+    state="$(display_state_json)" || return 1
+    jq -e '
+        .state_status == "applied" and
+        ((.display_on == true) or (.display.on == true))
+    ' <<<"$state" >/dev/null
 }
 
 acquire_display_input_lease() {
@@ -586,12 +577,8 @@ record_display_state() {
         display_state_json >"$run_dir/$prefix-display-state.json"
     else
         {
-            printf 'source=mce\n'
-            if mce_display_on; then
-                printf 'display=on\n'
-            else
-                printf 'display=not-on\n'
-            fi
+            printf 'source=powerd\n'
+            printf 'display=unknown-contract-unavailable\n'
         } >"$run_dir/$prefix-display-state.txt"
     fi
     chmod 0600 "$run_dir/$prefix-display-state."* 2>/dev/null || true
@@ -1004,15 +991,15 @@ assert_scenario_state() {
 }
 
 health_json_for() {
-    case "$scenario" in
+    case "$1" in
         strict)
-            printf '%s' '{"enabled":false,"heart_rate":{"enabled":false,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0},"steps":{"enabled":false,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0},"hrv":{"enabled":false,"minimum_mode":"medium","sampling_mode":"profile","cadence_seconds":0},"spo2":{"enabled":false,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0},"retention_days":30}'
+            printf '%s' '{"enabled":false,"heart_rate":{"enabled":false,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0},"steps":{"enabled":false,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0},"hrv":{"enabled":false,"minimum_mode":"medium","sampling_mode":"profile","cadence_seconds":0},"spo2":{"enabled":false,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0}}'
             ;;
         steps)
-            printf '%s' '{"enabled":true,"heart_rate":{"enabled":false,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0},"steps":{"enabled":true,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0},"hrv":{"enabled":false,"minimum_mode":"medium","sampling_mode":"profile","cadence_seconds":0},"spo2":{"enabled":false,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0},"retention_days":30}'
+            printf '%s' '{"enabled":true,"heart_rate":{"enabled":false,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0},"steps":{"enabled":true,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0},"hrv":{"enabled":false,"minimum_mode":"medium","sampling_mode":"profile","cadence_seconds":0},"spo2":{"enabled":false,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0}}'
             ;;
         daily|steps-10m-hr|final)
-            printf '%s' '{"enabled":true,"heart_rate":{"enabled":true,"minimum_mode":"low","sampling_mode":"ten_minute_burst","cadence_seconds":600},"steps":{"enabled":true,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0},"hrv":{"enabled":false,"minimum_mode":"medium","sampling_mode":"profile","cadence_seconds":0},"spo2":{"enabled":false,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0},"retention_days":30}'
+            printf '%s' '{"enabled":true,"heart_rate":{"enabled":true,"minimum_mode":"low","sampling_mode":"ten_minute_burst","cadence_seconds":600},"steps":{"enabled":true,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0},"hrv":{"enabled":false,"minimum_mode":"medium","sampling_mode":"profile","cadence_seconds":0},"spo2":{"enabled":false,"minimum_mode":"low","sampling_mode":"profile","cadence_seconds":0}}'
             ;;
         *) return 1 ;;
     esac
@@ -1258,15 +1245,27 @@ suspend_charger_input() {
 }
 
 apply_scenario() {
-    local value
+    local value retention_days applied_retention
     case "$scenario" in
         strict|daily|steps|steps-10m-hr|final)
+            retention_days="$(jq -er '
+                .retention_days | select(type == "number" and
+                    . >= 1 and . <= 365 and . == floor)
+            ' <<<"$original_health")" ||
+                fatal "original health retention is not a valid number of days"
+            value="$(health_json_for "$scenario" |
+                jq -ce --argjson days "$retention_days" '.retention_days = $days')" ||
+                fatal "cannot prepare a retention-preserving health policy"
             restore_needed_profile=1
             set_profile week ||
                 fatal "SetActiveProfile failed"
             restore_needed_health=1
-            set_health "$(health_json_for "$scenario")" ||
+            set_health "$value" ||
                 fatal "SetHealthSettings failed"
+            applied_retention="$(dbus_json GetHealthSettings | jq -er '.retention_days')" ||
+                fatal "cannot verify retained health retention policy"
+            [[ "$applied_retention" == "$retention_days" ]] ||
+                fatal "health retention changed during qualification"
             wait_for_subsystem_settle ||
                 fatal "powerd subsystem transition did not settle"
             ;;

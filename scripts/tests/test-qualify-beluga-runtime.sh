@@ -944,6 +944,37 @@ awk -F '\t' '
 [[ -f "$read_dir/PARTIAL" ]] ||
     fail "short read-only run was not marked partial"
 
+printf '== qualification preserves health-data retention ==\n'
+saved_fixture_health="$case_dir/health-original.json"
+cp -- "$QUAL_HEALTH_FILE" "$saved_fixture_health"
+jq '.retention_days = 90' "$saved_fixture_health" >"$QUAL_HEALTH_FILE"
+: >"$QUAL_ADB_LOG"
+printf '0\n' >"$QUAL_COUNTER_FILE"
+"$runner" --adb-serial 231aef53 --scenario daily \
+    --candidate-id integrated-candidate --duration-seconds 1 \
+    --recovery-file "$case_dir/recovery.token" \
+    "${artifacts[@]}" --execute --output-dir "$tmpdir" >/dev/null
+awk '/ProfileManager.SetHealthSettings/ {
+    writes++
+    gsub(/\\/, "")
+    if ($0 !~ /"retention_days":90[,}]/) wrong=1
+}
+END { exit (writes < 1 || wrong) }' "$QUAL_ADB_LOG" ||
+    fail "qualification sent a health policy with changed retention"
+
+jq '.retention_days = 0' "$saved_fixture_health" >"$QUAL_HEALTH_FILE"
+: >"$QUAL_ADB_LOG"
+printf '0\n' >"$QUAL_COUNTER_FILE"
+expect_failure "invalid original retention accepted" \
+    "$runner" --adb-serial 231aef53 --scenario daily \
+    --candidate-id integrated-candidate --duration-seconds 1 \
+    --recovery-file "$case_dir/recovery.token" \
+    "${artifacts[@]}" --execute --output-dir "$tmpdir"
+if grep -Eq 'ProfileManager\.(SetHealthSettings|SetActiveProfile)' "$QUAL_ADB_LOG"; then
+    fail "invalid original retention reached a policy mutation"
+fi
+mv -- "$saved_fixture_health" "$QUAL_HEALTH_FILE"
+
 printf '== charger restoration and execute allowlist ==\n'
 : >"$QUAL_ADB_LOG"
 printf '0\n' >"$QUAL_COUNTER_FILE"
